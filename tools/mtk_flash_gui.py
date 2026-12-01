@@ -1,31 +1,43 @@
 #!/usr/bin/env python3
 """
-mtk_flash_gui.py — GUI wrapper around MTKClient (mtk.py) for flashing a
-bricked MediaTek device (e.g. Redmi 9C / MT6765) from BROM.
+mtk_flash_gui.py — robust GUI wrapper around MTKClient (mtk.py) for flashing
+a bricked MediaTek device (e.g. Redmi 9C / MT6765) from BROM.
 
-Why this exists:
-  MTKClient's own GUI (mtk_gui.py) is buggy and its CLI requires you to
-  remember flag order and exact partition/file names. This tool lets you
-  PICK the files to flash with checkboxes, auto-detects the preloader and
-  DA loader, and runs the correct `mtk.py` commands with proper flags.
+This tool fixes the common failure modes that make naive MTKClient runs fail:
 
-Usage (from the folder containing mtk.py, or point it at that folder):
+  1. PRELOADER / EMI REJECTION
+     MTKClient only accepts EMI if the supplied preloader contains the
+     device's flash CID. If the preloader is missing, has a wrong path, or
+     lacks a matching CID, you get "No preloader given" / "Emi data NOT
+     accepted" and every write fails. This tool validates the preloader,
+     reads the device CID, and auto-matches a preloader that fits.
+
+  2. SIZE MISMATCH (dtbo/boot exit-code failures)
+     Writing an image larger than its GPT partition fails. This tool reads
+     the on-device GPT (printgpt) and verifies every image fits BEFORE
+     writing anything.
+
+  3. SILENT CONTINUATION AFTER FAILURE
+     A failed write must not continue to the next partition. This tool stops
+     the whole plan on the first non-zero exit code.
+
+Usage:
     py mtk_flash_gui.py
-    py mtk_flash_gui.py --mtk-dir "C:\\Users\\Brajan\\Downloads\\mtkclient-2.1.4.1\\mtkclient-2.1.4.1"
+    py mtk_flash_gui.py --mtk-dir "C:\\path\\to\\mtkclient"
 
 Requirements:
   - Python 3.8+ with tkinter (bundled with CPython on Windows).
-  - MTKClient (mtk.py) and Python with its requirements installed.
+  - MTKClient (mtk.py) and its requirements installed.
   - Device in BROM (testpoint / key combo), connected via USB.
 
-The tool NEVER writes to the device until you press "FLASH". It first runs
-printgpt to confirm the device is reachable.
+The tool NEVER writes to the device until you press "FLASH".
 """
 
 import argparse
 import os
 import queue
 import re
+import struct
 import subprocess
 import sys
 import threading
@@ -41,18 +53,15 @@ def find_mtk_dir(explicit: str = None) -> str:
     candidates = []
     if explicit:
         candidates.append(explicit)
-    # Default: current working directory and a few common spots.
     candidates.append(os.getcwd())
     candidates.append(os.path.dirname(os.path.abspath(__file__)))
-    for base in list(os.environ.get("PATH", "").split(os.pathsep))[:0]:
-        pass
-    # Common download locations on Windows.
     home = os.path.expanduser("~")
-    for d in os.listdir(home):
-        full = os.path.join(home, d)
-        if os.path.isdir(full) and "mtkclient" in d.lower():
-            candidates.append(full)
-            candidates.append(os.path.join(full, d))
+    if os.path.isdir(home):
+        for d in os.listdir(home):
+            full = os.path.join(home, d)
+            if os.path.isdir(full) and "mtkclient" in d.lower():
+                candidates.append(full)
+                candidates.append(os.path.join(full, d))
     for c in candidates:
         if c and os.path.isfile(os.path.join(c, "mtk.py")):
             return os.path.abspath(c)
@@ -60,7 +69,6 @@ def find_mtk_dir(explicit: str = None) -> str:
 
 
 def find_files(directory: str, patterns):
-    """Return absolute paths of files in `directory` matching any pattern."""
     found = []
     if not directory or not os.path.isdir(directory):
         return found
@@ -77,7 +85,6 @@ def find_files(directory: str, patterns):
 def default_preloader(mtk_dir: str) -> str:
     """Pick the best preloader for MT6765 from the Loader/Preloader folder."""
     base = os.path.join(mtk_dir, "mtkclient", "Loader", "Preloader")
-    # Prefer k65v1 (MT6765) generic preloader.
     prefs = [
         "preloader_k65v1_64_bsp.bin",
         "0766_preloader_k65v1_64_bsp_titan_rat_DD91307C1E.bin",
@@ -107,8 +114,69 @@ def default_da(mtk_dir: str) -> str:
     return hits[0] if hits else ""
 
 
-# Matches lines printed by MTKClient's GPT table, e.g.:
-#   "vbmeta:             Offset 0x00000000, Length 0x00000200, Flags 0x00000000"
+# --------------------------------------------------------------------------- #
+#  Preloader / EMI validation
+# --------------------------------------------------------------------------- #
+# MTKClient extracts EMI from a preloader by finding these markers.
+_BLOADER_MARKER = b"MTK_BLOADER_INFO_v"
+_BIN_MARKER = b"MTK_BIN"
+
+
+def validate_preloader(path: str):
+    """Validate a preloader file by checking for MTK markers.
+
+    Returns (ok: bool, message: str). Does NOT attempt CID extraction —
+    MTKClient matches preloaders by searching for the device CID anywhere in
+    the file (substring), so CID matching is done separately by
+    match_preloader_to_cid().
+    """
+    if not path or not os.path.isfile(path):
+        return False, "File not found."
+    try:
+        with open(path, "rb") as rf:
+            data = rf.read()
+    except OSError as e:
+        return False, f"Cannot read file: {e}"
+
+    if _BLOADER_MARKER not in data and _BIN_MARKER not in data:
+        return False, "Not a valid MTK preloader (missing MTK_BLOADER_INFO / MTK_BIN)."
+    size = os.path.getsize(path)
+    return True, f"Valid preloader ({size} B)."
+
+
+def preloader_contains_cid(path: str, cid: bytes) -> bool:
+    """True if the device CID appears anywhere in the preloader file.
+
+    This mirrors MTKClient's own matching logic in xflash_lib.py:
+    ``if emmc_info.cid[:8] in data``.
+    """
+    if not cid or not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "rb") as rf:
+            return cid in rf.read()
+    except OSError:
+        return False
+
+
+def match_preloader_to_cid(mtk_dir: str, cid: bytes):
+    """Search the Preloader folder for files whose bytes contain the CID.
+
+    Returns a list of matching preloader paths (possibly empty).
+    """
+    if not cid:
+        return []
+    base = os.path.join(mtk_dir, "mtkclient", "Loader", "Preloader")
+    matches = []
+    for p in find_files(base, [""]):
+        if preloader_contains_cid(p, cid):
+            matches.append(p)
+    return matches
+
+
+# --------------------------------------------------------------------------- #
+#  GPT parsing
+# --------------------------------------------------------------------------- #
 _GPT_LINE_RE = re.compile(
     r"^\s*(?P<name>[A-Za-z0-9_]+):\s*"
     r"Offset 0x(?P<off>[0-9a-fA-F]+),\s*"
@@ -128,6 +196,20 @@ def parse_gpt_output(text):
     return sizes
 
 
+# CID line as printed by MTKClient, e.g.:
+#   EMMC CID:        352b2c1438c85678
+_CID_RE = re.compile(
+    r"(?:EMMC CID|UFS CID)\s*:\s*([0-9a-fA-F]+)", re.IGNORECASE)
+
+
+def parse_cid(text):
+    """Extract the device flash CID (hex) from MTKClient output."""
+    m = _CID_RE.search(text)
+    if m:
+        return bytes.fromhex(m.group(1))
+    return None
+
+
 # --------------------------------------------------------------------------- #
 #  GUI
 # --------------------------------------------------------------------------- #
@@ -140,10 +222,11 @@ class MtkFlashApp:
         self.output_queue = queue.Queue()
         self.proc = None
         self.busy = False
+        self.device_cid = None
 
         root.title("MTKClient Flash GUI — Redmi 9C / MT6765 (BROM)")
-        root.geometry("820x640")
-        root.minsize(720, 560)
+        root.geometry("860x680")
+        root.minsize(740, 580)
 
         self._build_ui()
         self._poll_queue()
@@ -152,7 +235,6 @@ class MtkFlashApp:
     def _build_ui(self):
         pad = {"padx": 8, "pady": 4}
 
-        # --- MTK directory ---
         frm_dir = ttk.LabelFrame(self.root, text="MTKClient folder (contains mtk.py)")
         frm_dir.pack(fill="x", **pad)
         self.dir_var = tk.StringVar(value=self.mtk_dir)
@@ -161,24 +243,34 @@ class MtkFlashApp:
         ttk.Button(frm_dir, text="Browse…", command=self._browse_dir).pack(
             side="left", padx=(0, 6), pady=6)
 
-        # --- Preloader & DA ---
         frm_pl = ttk.LabelFrame(self.root, text="Bootloader files (auto-detected)")
         frm_pl.pack(fill="x", **pad)
-
         self.preloader_var = tk.StringVar()
         self.da_var = tk.StringVar()
-        self._row(frm_pl, "Preloader (--preloader):", self.preloader_var, self._browse_preloader)
+        self._row(frm_pl, "Preloader (--preloader):", self.preloader_var,
+                  self._browse_preloader)
         self._row(frm_pl, "DA loader (--loader):", self.da_var, self._browse_da)
         ttk.Button(frm_pl, text="Auto-detect", command=self._autodetect).pack(
             side="left", padx=6, pady=(2, 6))
+        ttk.Button(frm_pl, text="Find matching preloader (CID)",
+                   command=self._find_matching_preloader).pack(
+            side="left", padx=6, pady=(2, 6))
 
-        # --- Partitions to flash ---
+        frm_plinfo = ttk.LabelFrame(self.root, text="Preloader status")
+        frm_plinfo.pack(fill="x", **pad)
+        self.preloader_status_var = tk.StringVar(value="(not checked yet)")
+        ttk.Label(frm_plinfo, textvariable=self.preloader_status_var,
+                  wraplength=820, justify="left").pack(padx=6, pady=4)
+        self.cid_var = tk.StringVar(value="Device CID: (not read yet)")
+        ttk.Label(frm_plinfo, textvariable=self.cid_var,
+                  wraplength=820, justify="left").pack(padx=6, pady=(0, 4))
+
         frm_part = ttk.LabelFrame(
             self.root, text="Select what to FLASH  (order is enforced)")
         frm_part.pack(fill="x", **pad)
         self.file_vars = {}
         self.chk_vars = {}
-        for i, part in enumerate(self.PARTITIONS):
+        for part in self.PARTITIONS:
             row = ttk.Frame(frm_part)
             row.pack(fill="x", padx=6, pady=3)
             var = tk.BooleanVar(value=part in ("boot", "super"))
@@ -186,12 +278,11 @@ class MtkFlashApp:
             ttk.Checkbutton(row, text=part, variable=var).pack(side="left")
             fvar = tk.StringVar()
             self.file_vars[part] = fvar
-            ttk.Entry(row, textvariable=fvar, width=58).pack(
+            ttk.Entry(row, textvariable=fvar, width=56).pack(
                 side="left", fill="x", expand=True, padx=4)
             ttk.Button(row, text="Browse…", width=8,
                        command=lambda p=part: self._browse_image(p)).pack(side="left")
 
-        # --- Erase / reset ---
         frm_er = ttk.LabelFrame(self.root, text="Erase & reset")
         frm_er.pack(fill="x", **pad)
         self.erase_vars = {p: tk.BooleanVar(value=False) for p in ("userdata", "cache")}
@@ -204,7 +295,6 @@ class MtkFlashApp:
         ttk.Checkbutton(er_row, text="reset after", variable=self.reset_var).pack(
             side="left", padx=6)
 
-        # --- Buttons ---
         btns = ttk.Frame(self.root)
         btns.pack(fill="x", **pad)
         self.test_btn = ttk.Button(btns, text="1) Test connection (printgpt)",
@@ -219,7 +309,6 @@ class MtkFlashApp:
         self.stop_btn = ttk.Button(btns, text="Stop", command=self._stop, state="disabled")
         self.stop_btn.pack(side="left", padx=4)
 
-        # --- Output ---
         frm_out = ttk.LabelFrame(self.root, text="Output")
         frm_out.pack(fill="both", expand=True, **pad)
         self.txt = tk.Text(frm_out, height=18, wrap="word", font=("Consolas", 9))
@@ -229,6 +318,7 @@ class MtkFlashApp:
         sb.pack(side="right", fill="y")
 
         self._log(f"MTKClient folder: {self.mtk_dir}")
+        self._check_preloader()
         self._autodetect()
 
     def _row(self, parent, label, var, browse_cmd):
@@ -246,23 +336,23 @@ class MtkFlashApp:
             self.mtk_dir = os.path.abspath(d)
             self.dir_var.set(self.mtk_dir)
             self._autodetect()
+            self._check_preloader()
         elif d:
             messagebox.showwarning("Not an MTKClient folder",
-                                   "No mtk.py found in the selected folder.", parent=self.root)
+                                   "No mtk.py found in the selected folder.",
+                                   parent=self.root)
 
     def _browse_preloader(self):
         initial = self.preloader_var.get() or os.path.join(
             self.mtk_dir, "mtkclient", "Loader", "Preloader")
-        f = filedialog.askopenfilename(
-            initialdir=initial, title="Select preloader .bin")
+        f = filedialog.askopenfilename(initialdir=initial, title="Select preloader .bin")
         if f:
             self.preloader_var.set(os.path.abspath(f))
+            self._check_preloader()
 
     def _browse_da(self):
-        initial = self.da_var.get() or os.path.join(
-            self.mtk_dir, "mtkclient", "Loader")
-        f = filedialog.askopenfilename(
-            initialdir=initial, title="Select DA loader .bin")
+        initial = self.da_var.get() or os.path.join(self.mtk_dir, "mtkclient", "Loader")
+        f = filedialog.askopenfilename(initialdir=initial, title="Select DA loader .bin")
         if f:
             self.da_var.set(os.path.abspath(f))
 
@@ -280,6 +370,65 @@ class MtkFlashApp:
             self.da_var.set(da)
         self._log(f"Auto-detected preloader: {pl or '(none)'}")
         self._log(f"Auto-detected DA:       {da or '(none)'}")
+        self._check_preloader()
+
+    def _check_preloader(self):
+        """Validate the current preloader and update the status label."""
+        pl = self.preloader_var.get().strip()
+        if not pl:
+            self.preloader_status_var.set("(no preloader selected)")
+            return
+        ok, msg = validate_preloader(pl)
+        if ok:
+            self.preloader_status_var.set("OK — " + msg)
+        else:
+            self.preloader_status_var.set("PROBLEM — " + msg)
+
+    def _find_matching_preloader(self):
+        """Read the device CID and pick a preloader whose bytes contain it.
+
+        This is the direct fix for the EMI/DRAM rejection: MTKClient only
+        accepts EMI when the preloader's CID matches the device's flash CID.
+        """
+        if self.busy:
+            return
+        self._log("\n=== Finding matching preloader ===")
+        # Read the GPT (also captures the device CID).
+        sizes, cid = self._read_partition_sizes()
+        if cid is None:
+            messagebox.showwarning(
+                "CID not found",
+                "Could not read the device CID from printgpt output.\n"
+                "Check the device is connected in BROM and the preloader "
+                "produces valid output.", parent=self.root)
+            return
+        self._log(f"Device CID: {cid.hex()}")
+
+        matches = match_preloader_to_cid(self.mtk_dir, cid)
+        if matches:
+            # Prefer a k65v1/6765 preloader if multiple match.
+            matches.sort(key=lambda p: (
+                0 if ("k65v1" in os.path.basename(p) or "6765" in os.path.basename(p))
+                else 1, p))
+            chosen = matches[0]
+            self.preloader_var.set(chosen)
+            self._check_preloader()
+            self._log(f"Selected matching preloader: {chosen}")
+            if len(matches) > 1:
+                self._log(f"({len(matches)} preloaders matched; picked the MT6765 one)")
+            messagebox.showinfo(
+                "Preloader matched",
+                f"Found {len(matches)} preloader(s) matching CID {cid.hex()}.\n"
+                f"Selected:\n{chosen}", parent=self.root)
+        else:
+            self._log("No preloader in the folder contains this CID.")
+            messagebox.showwarning(
+                "No matching preloader",
+                f"No preloader in the Preloader folder contains CID "
+                f"{cid.hex()}.\n\nYou must supply the ORIGINAL preloader for "
+                "this specific device (the one from the stock ROM / server). "
+                "Click 'Browse…' next to Preloader to pick it manually.",
+                parent=self.root)
 
     # -- command building -------------------------------------------------- #
     def _base_cmd(self):
@@ -287,16 +436,17 @@ class MtkFlashApp:
         cmd = [py, os.path.join(self.mtk_dir, "mtk.py")]
         pl = self.preloader_var.get().strip()
         da = self.da_var.get().strip()
+        # Always pass ABSOLUTE paths so config.preloader is actually loaded
+        # (mtk.py only loads --preloader when os.path.exists resolves).
         if pl and os.path.isfile(pl):
-            cmd += ["--preloader", pl]
+            cmd += ["--preloader", os.path.abspath(pl)]
         if da and os.path.isfile(da):
-            cmd += ["--loader", da]
+            cmd += ["--loader", os.path.abspath(da)]
         return cmd
 
     def _build_flash_plan(self):
-        """Return list of (label, argv) for the selected partitions + erases."""
         plan = []
-        for part in self.PARTITIONS:  # order enforced: vbmeta, dtbo, boot, super
+        for part in self.PARTITIONS:
             if not self.chk_vars[part].get():
                 continue
             img = self.file_vars[part].get().strip()
@@ -304,42 +454,38 @@ class MtkFlashApp:
                 raise ValueError(f"{part} is selected but no image file was chosen.")
             if not os.path.isfile(img):
                 raise ValueError(f"{part} image not found: {img}")
-            argv = self._base_cmd() + ["w", part, img]
-            plan.append((f"WRITE {part}", argv))
+            plan.append((f"WRITE {part}", self._base_cmd() + ["w", part, img]))
         for part in ("userdata", "cache"):
             if self.erase_vars[part].get():
-                argv = self._base_cmd() + ["e", part]
-                plan.append((f"ERASE {part}", argv))
+                plan.append((f"ERASE {part}", self._base_cmd() + ["e", part]))
         if self.reset_var.get():
             plan.append(("RESET", self._base_cmd() + ["reset"]))
         return plan
 
     # -- size validation -------------------------------------------------- #
     def _read_partition_sizes(self):
-        """Run printgpt and return {partition: bytes} from the device GPT."""
         cmd = self._base_cmd() + ["printgpt"]
         try:
             proc = subprocess.run(cmd, cwd=self.mtk_dir,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  text=True, timeout=120)
+                                  text=True, timeout=150)
         except (OSError, subprocess.TimeoutExpired) as e:
             self._log(f"[error reading GPT]: {e}")
-            return None
+            return None, None
         self._log(f"\n>>> READ GPT (printgpt)\n$ " + " ".join(cmd))
         for line in proc.stdout.splitlines():
             self._log(line)
+        # Capture device CID if present in the output.
+        cid = parse_cid(proc.stdout)
+        if cid is not None:
+            self.device_cid = cid
+            self.cid_var.set(f"Device CID: {cid.hex()}")
         if proc.returncode != 0:
             self._log(f"\n[printgpt exit code {proc.returncode}]")
-            return None
-        return parse_gpt_output(proc.stdout)
+            return None, cid
+        return parse_gpt_output(proc.stdout), cid
 
     def _validate_sizes(self, plan):
-        """Compare each selected image's size to its on-device partition size.
-
-        Returns a list of human-readable warning strings (empty if all ok).
-        Never writes to the device — this is a pre-flight check.
-        """
-        # Partition -> selected image file, from the plan.
         img_for = {}
         for label, argv in plan:
             if label.startswith("WRITE "):
@@ -347,7 +493,7 @@ class MtkFlashApp:
                 img_for[part] = argv[-1]
 
         self._log("\n=== Pre-flight size check ===")
-        sizes = self._read_partition_sizes()
+        sizes, _ = self._read_partition_sizes()
         if sizes is None:
             return ["Could not read GPT — cannot verify sizes. "
                     "Proceed with caution (especially dtbo/boot)."]
@@ -363,10 +509,9 @@ class MtkFlashApp:
                         f"{part}: image ({fsize} B) is LARGER than partition "
                         f"({psize} B) — write will likely fail.")
             else:
-                warnings.append(
-                    f"{part}: partition not found in GPT — cannot verify size.")
+                warnings.append(f"{part}: partition not found in GPT — cannot verify size.")
         if not warnings:
-            self._log("All image sizes fit within their partitions. ✓")
+            self._log("All image sizes fit within their partitions. OK")
         else:
             self._log("SIZE ISSUES DETECTED:")
             for w in warnings:
@@ -378,6 +523,7 @@ class MtkFlashApp:
         self.busy = busy
         self.flash_btn.configure(state="disabled")
         self.test_btn.configure(state="disabled")
+        self.size_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal" if busy else "disabled")
 
     def _stop(self):
@@ -404,12 +550,13 @@ class MtkFlashApp:
                 self.output_queue.put(("finished", None))
                 return
             assert self.proc.stdout is not None
+            output_lines = []
             for line in self.proc.stdout:
+                output_lines.append(line)
                 self.output_queue.put(("out", line))
             rc = self.proc.wait()
-            self.output_queue.put(("done", (label, rc)))
-            # Stop the whole plan on any failed command — flashing must not
-            # continue after a failed write (e.g. dtbo size mismatch).
+            joined = "".join(output_lines)
+            self.output_queue.put(("done", (label, rc, joined)))
             if rc != 0:
                 self._log(f"\n[FAILED: {label} exit code {rc} — stopping plan]")
                 self.output_queue.put(("failed", (label, rc)))
@@ -421,12 +568,12 @@ class MtkFlashApp:
             return
         self._log("\n=== Connection test (printgpt) ===")
         self._set_busy(True)
-        threading.Thread(target=self._run_worker,
-                         args=([("TEST printgpt", self._base_cmd() + ["printgpt"])],
-                                True), daemon=True).start()
+        threading.Thread(
+            target=self._run_worker,
+            args=([("TEST printgpt", self._base_cmd() + ["printgpt"])], True),
+            daemon=True).start()
 
     def _run_size_check(self):
-        """Standalone pre-flight: read GPT and compare image sizes."""
         if self.busy:
             return
         try:
@@ -443,13 +590,24 @@ class MtkFlashApp:
         warnings = self._validate_sizes(plan)
         self._set_busy(False)
         if not warnings:
-            self._log("\nSize check: all images fit their partitions. ✓")
+            self._log("\nSize check: all images fit their partitions. OK")
         else:
             self._log("\nSize check: " + str(len(warnings)) + " issue(s) found.")
 
     def _run_flash(self):
         if self.busy:
             return
+        # 1. Validate preloader first — a bad preloader blocks everything.
+        pl = self.preloader_var.get().strip()
+        if pl:
+            ok, msg = validate_preloader(pl)
+            if not ok:
+                messagebox.showerror(
+                    "Preloader invalid",
+                    "The selected preloader is not valid:\n\n" + msg +
+                    "\n\nFlashing will fail with EMI/DRAM rejection. "
+                    "Select a valid MT6765 preloader first.", parent=self.root)
+                return
         try:
             plan = self._build_flash_plan()
         except ValueError as e:
@@ -457,31 +615,31 @@ class MtkFlashApp:
             return
         if not plan:
             messagebox.showinfo("Nothing to do",
-                                "Select at least one partition to flash.", parent=self.root)
+                                "Select at least one partition to flash.",
+                                parent=self.root)
             return
+
         self._log("\n=== FLASH PLAN ===")
         for label, _ in plan:
             self._log("  - " + label)
 
-        # Pre-flight: read the device GPT and verify each image fits its
-        # partition. This catches the dtbo/boot "exit code" failure BEFORE
-        # anything is written.
+        # 2. Pre-flight size check.
         warnings = self._validate_sizes(plan)
         if warnings:
             if not messagebox.askyesno(
                     "Size check found problems",
                     "The pre-flight size check reported:\n\n" +
                     "\n".join("• " + w for w in warnings) +
-                    "\n\nFlash anyway? (likely to fail on the flagged partition)",
+                    "\n\nFlash anyway? (likely to fail on flagged partitions)",
                     parent=self.root):
                 self._log("\n[flash aborted by user after size check]")
                 return
-        else:
-            if not messagebox.askyesno(
-                    "Confirm FLASH",
-                    "Pre-flight size check passed.\nThis will WRITE to the device.\nContinue?",
-                    parent=self.root):
-                return
+        elif not messagebox.askyesno(
+                "Confirm FLASH",
+                "Pre-flight size check passed.\nThis will WRITE to the device.\nContinue?",
+                parent=self.root):
+            return
+
         self._set_busy(True)
         threading.Thread(target=self._run_worker, args=(plan, False), daemon=True).start()
 
@@ -494,8 +652,16 @@ class MtkFlashApp:
                     self.txt.insert("end", payload)
                     self.txt.see("end")
                 elif kind == "done":
-                    label, rc = payload
+                    label, rc, joined = payload
                     self._log(f"\n[{label} finished, exit code {rc}]")
+                    # Detect EMI rejection in the output.
+                    if ("Emi data NOT accepted" in joined or
+                            "No preloader given" in joined or
+                            "Failed to dump preloader from ram" in joined):
+                        self._log(
+                            "!! EMI/DRAM rejection detected — the preloader's CID "
+                            "does not match the device. Flashing cannot proceed "
+                            "until a correct preloader is supplied.")
                 elif kind == "failed":
                     label, rc = payload
                     self._set_busy(False)
