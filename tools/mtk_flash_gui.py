@@ -25,6 +25,7 @@ printgpt to confirm the device is reachable.
 import argparse
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -104,6 +105,27 @@ def default_da(mtk_dir: str) -> str:
             return p
     hits = find_files(base, ["MTK_DA", "MTK_AllInOne_DA"])
     return hits[0] if hits else ""
+
+
+# Matches lines printed by MTKClient's GPT table, e.g.:
+#   "vbmeta:             Offset 0x00000000, Length 0x00000200, Flags 0x00000000"
+_GPT_LINE_RE = re.compile(
+    r"^\s*(?P<name>[A-Za-z0-9_]+):\s*"
+    r"Offset 0x(?P<off>[0-9a-fA-F]+),\s*"
+    r"Length 0x(?P<len>[0-9a-fA-F]+),\s*"
+    r"Flags 0x(?P<flags>[0-9a-fA-F]+)\s*$"
+)
+
+
+def parse_gpt_output(text):
+    """Return {partition_name: size_in_bytes} parsed from printgpt output."""
+    sizes = {}
+    for line in text.splitlines():
+        m = _GPT_LINE_RE.match(line)
+        if m:
+            name = m.group("name").lower()
+            sizes[name] = int(m.group("len"), 16)
+    return sizes
 
 
 # --------------------------------------------------------------------------- #
@@ -188,7 +210,10 @@ class MtkFlashApp:
         self.test_btn = ttk.Button(btns, text="1) Test connection (printgpt)",
                                    command=self._run_test)
         self.test_btn.pack(side="left", padx=4)
-        self.flash_btn = ttk.Button(btns, text="2) FLASH selected",
+        self.size_btn = ttk.Button(btns, text="2) Check sizes (GPT)",
+                                   command=self._run_size_check)
+        self.size_btn.pack(side="left", padx=4)
+        self.flash_btn = ttk.Button(btns, text="3) FLASH selected",
                                     command=self._run_flash)
         self.flash_btn.pack(side="left", padx=4)
         self.stop_btn = ttk.Button(btns, text="Stop", command=self._stop, state="disabled")
@@ -289,6 +314,65 @@ class MtkFlashApp:
             plan.append(("RESET", self._base_cmd() + ["reset"]))
         return plan
 
+    # -- size validation -------------------------------------------------- #
+    def _read_partition_sizes(self):
+        """Run printgpt and return {partition: bytes} from the device GPT."""
+        cmd = self._base_cmd() + ["printgpt"]
+        try:
+            proc = subprocess.run(cmd, cwd=self.mtk_dir,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self._log(f"[error reading GPT]: {e}")
+            return None
+        self._log(f"\n>>> READ GPT (printgpt)\n$ " + " ".join(cmd))
+        for line in proc.stdout.splitlines():
+            self._log(line)
+        if proc.returncode != 0:
+            self._log(f"\n[printgpt exit code {proc.returncode}]")
+            return None
+        return parse_gpt_output(proc.stdout)
+
+    def _validate_sizes(self, plan):
+        """Compare each selected image's size to its on-device partition size.
+
+        Returns a list of human-readable warning strings (empty if all ok).
+        Never writes to the device — this is a pre-flight check.
+        """
+        # Partition -> selected image file, from the plan.
+        img_for = {}
+        for label, argv in plan:
+            if label.startswith("WRITE "):
+                part = label.split(" ", 1)[1]
+                img_for[part] = argv[-1]
+
+        self._log("\n=== Pre-flight size check ===")
+        sizes = self._read_partition_sizes()
+        if sizes is None:
+            return ["Could not read GPT — cannot verify sizes. "
+                    "Proceed with caution (especially dtbo/boot)."]
+
+        warnings = []
+        for part, img in img_for.items():
+            fsize = os.path.getsize(img)
+            if part in sizes:
+                psize = sizes[part]
+                self._log(f"{part:10} partition={psize:>12} B  file={fsize:>12} B")
+                if fsize > psize:
+                    warnings.append(
+                        f"{part}: image ({fsize} B) is LARGER than partition "
+                        f"({psize} B) — write will likely fail.")
+            else:
+                warnings.append(
+                    f"{part}: partition not found in GPT — cannot verify size.")
+        if not warnings:
+            self._log("All image sizes fit within their partitions. ✓")
+        else:
+            self._log("SIZE ISSUES DETECTED:")
+            for w in warnings:
+                self._log("  ! " + w)
+        return warnings
+
     # -- execution --------------------------------------------------------- #
     def _set_busy(self, busy):
         self.busy = busy
@@ -317,12 +401,19 @@ class MtkFlashApp:
                     text=True, bufsize=1)
             except OSError as e:
                 self._log(f"[error launching]: {e}")
+                self.output_queue.put(("finished", None))
                 return
             assert self.proc.stdout is not None
             for line in self.proc.stdout:
                 self.output_queue.put(("out", line))
             rc = self.proc.wait()
             self.output_queue.put(("done", (label, rc)))
+            # Stop the whole plan on any failed command — flashing must not
+            # continue after a failed write (e.g. dtbo size mismatch).
+            if rc != 0:
+                self._log(f"\n[FAILED: {label} exit code {rc} — stopping plan]")
+                self.output_queue.put(("failed", (label, rc)))
+                return
         self.output_queue.put(("finished", None))
 
     def _run_test(self):
@@ -333,6 +424,28 @@ class MtkFlashApp:
         threading.Thread(target=self._run_worker,
                          args=([("TEST printgpt", self._base_cmd() + ["printgpt"])],
                                 True), daemon=True).start()
+
+    def _run_size_check(self):
+        """Standalone pre-flight: read GPT and compare image sizes."""
+        if self.busy:
+            return
+        try:
+            plan = self._build_flash_plan()
+        except ValueError as e:
+            messagebox.showerror("Configuration error", str(e), parent=self.root)
+            return
+        if not plan:
+            messagebox.showinfo("Nothing to check",
+                                "Select at least one partition image first.",
+                                parent=self.root)
+            return
+        self._set_busy(True)
+        warnings = self._validate_sizes(plan)
+        self._set_busy(False)
+        if not warnings:
+            self._log("\nSize check: all images fit their partitions. ✓")
+        else:
+            self._log("\nSize check: " + str(len(warnings)) + " issue(s) found.")
 
     def _run_flash(self):
         if self.busy:
@@ -349,11 +462,26 @@ class MtkFlashApp:
         self._log("\n=== FLASH PLAN ===")
         for label, _ in plan:
             self._log("  - " + label)
-        if not messagebox.askyesno(
-                "Confirm FLASH",
-                "This will WRITE to the device.\nContinue?", parent=self.root):
-            self._set_busy(False)
-            return
+
+        # Pre-flight: read the device GPT and verify each image fits its
+        # partition. This catches the dtbo/boot "exit code" failure BEFORE
+        # anything is written.
+        warnings = self._validate_sizes(plan)
+        if warnings:
+            if not messagebox.askyesno(
+                    "Size check found problems",
+                    "The pre-flight size check reported:\n\n" +
+                    "\n".join("• " + w for w in warnings) +
+                    "\n\nFlash anyway? (likely to fail on the flagged partition)",
+                    parent=self.root):
+                self._log("\n[flash aborted by user after size check]")
+                return
+        else:
+            if not messagebox.askyesno(
+                    "Confirm FLASH",
+                    "Pre-flight size check passed.\nThis will WRITE to the device.\nContinue?",
+                    parent=self.root):
+                return
         self._set_busy(True)
         threading.Thread(target=self._run_worker, args=(plan, False), daemon=True).start()
 
@@ -368,6 +496,10 @@ class MtkFlashApp:
                 elif kind == "done":
                     label, rc = payload
                     self._log(f"\n[{label} finished, exit code {rc}]")
+                elif kind == "failed":
+                    label, rc = payload
+                    self._set_busy(False)
+                    self._log(f"\n=== ABORTED: {label} failed (exit {rc}) ===")
                 elif kind == "finished":
                     self._set_busy(False)
                     self._log("\n=== DONE ===")
