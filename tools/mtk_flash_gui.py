@@ -662,6 +662,17 @@ class MtkFlashApp:
                             "!! EMI/DRAM rejection detected — the preloader's CID "
                             "does not match the device. Flashing cannot proceed "
                             "until a correct preloader is supplied.")
+                    # Detect USB/libusb backend failure — not a flash issue.
+                    if ("Operation not supported or unimplemented" in joined or
+                            "NotImplementedError" in joined or
+                            "Couldn't get device configuration" in joined):
+                        self._log(
+                            "!! USB/LIBUSB ERROR — MTKClient cannot open the "
+                            "device. This is a DRIVER issue, not a flash issue. "
+                            "Fix: (1) verify mtkclient\\Windows\\libusb-1.0.dll "
+                            "exists; (2) install the libusb-win32/WinUSB driver "
+                            "on the MediaTek BROM device with Zadig; (3) use a "
+                            "good USB cable and confirm the device shows in BROM.")
                 elif kind == "failed":
                     label, rc = payload
                     self._set_busy(False)
