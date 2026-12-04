@@ -224,6 +224,8 @@ class MtkFlashApp:
         self.proc = None
         self.busy = False
         self.device_cid = None
+        self._last_was_flash = False
+        self.write_preloader_var = tk.BooleanVar(value=True)
         # Per-command timeout (seconds). A hung mtk.py (DA/EMI stuck) must
         # not freeze the GUI — kill it after this and report.
         self.cmd_timeout = 300
@@ -289,6 +291,10 @@ class MtkFlashApp:
 
         frm_er = ttk.LabelFrame(self.root, text="Erase & reset")
         frm_er.pack(fill="x", **pad)
+        pl_row = ttk.Frame(frm_er)
+        pl_row.pack(fill="x", padx=6, pady=3)
+        ttk.Checkbutton(pl_row, text="write preloader to eMMC (persistent boot)",
+                        variable=self.write_preloader_var).pack(side="left", padx=6)
         self.erase_vars = {p: tk.BooleanVar(value=False) for p in ("userdata", "cache")}
         er_row = ttk.Frame(frm_er)
         er_row.pack(fill="x", padx=6, pady=3)
@@ -450,6 +456,19 @@ class MtkFlashApp:
 
     def _build_flash_plan(self):
         plan = []
+        # 1. Write the preloader to the eMMC 'preloader' partition so it
+        #    persists across power cycles. Without this the device stays in
+        #    BROM after reboot (the --preloader only lives in RAM during the
+        #    session, so BROM has nothing to boot from on the next power-on).
+        if self.write_preloader_var.get():
+            pl = self.preloader_var.get().strip()
+            if pl and os.path.isfile(pl):
+                plan.append(("WRITE preloader (eMMC)",
+                             self._base_cmd() + ["w", "preloader",
+                                                 os.path.abspath(pl)]))
+            elif not pl:
+                raise ValueError("Preloader write to eMMC is selected, but no "
+                                 "preloader file was chosen.")
         for part in self.PARTITIONS:
             if not self.chk_vars[part].get():
                 continue
@@ -492,7 +511,7 @@ class MtkFlashApp:
     def _validate_sizes(self, plan):
         img_for = {}
         for label, argv in plan:
-            if label.startswith("WRITE "):
+            if label.startswith("WRITE ") and "preloader" not in label.lower():
                 part = label.split(" ", 1)[1]
                 img_for[part] = argv[-1]
 
@@ -539,6 +558,7 @@ class MtkFlashApp:
                 pass
 
     def _run_worker(self, plan, is_test):
+        self._last_was_flash = not is_test
         for label, argv in plan:
             if self.proc and self.proc.poll() is not None:
                 self._log(f"\n[stopped before: {label}]")
@@ -753,6 +773,12 @@ class MtkFlashApp:
                 elif kind == "finished":
                     self._set_busy(False)
                     self._log("\n=== DONE ===")
+                    if self._last_was_flash:
+                        self._log("")
+                        self._log(">>> IMPORTANT: The device is still in BROM after 'reset'.")
+                        self._log("Disconnect USB, power off the phone (hold power 10-15s),")
+                        self._log("then power it on to boot the freshly flashed system.")
+                        self._log("First boot can take 30-60s.")
         except queue.Empty:
             pass
         self.root.after(80, self._poll_queue)
