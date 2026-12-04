@@ -442,8 +442,24 @@ class MtkFlashApp:
 
     # -- command building -------------------------------------------------- #
     def _base_cmd(self):
+        """Just [python, mtk.py]. Options are NOT included here."""
         py = sys.executable or "py"
-        cmd = [py, os.path.join(self.mtk_dir, "mtk.py")]
+        return [py, os.path.join(self.mtk_dir, "mtk.py")]
+
+    def _full_cmd(self, sub_args):
+        """Build a full mtk.py command: [python, mtk.py] + subcommand args,
+        then --preloader/--loader APPENDED AFTER the subcommand.
+
+        IMPORTANT: mtk.py uses argparse with a base parser shared between the
+        main parser and subparsers. Options placed BEFORE the subcommand
+        (e.g. `mtk.py --loader X w ...`) are silently DROPPED (the subparser
+        overwrites the namespace with its own defaults of None), so the loader
+        and preloader never reach config. They MUST be placed AFTER the
+        subcommand: `mtk.py w ... --loader X`. This was the root cause of the
+        loader being auto-detected (MTK_DA_V5.bin) and the preloader being
+        ignored ("No preloader given"), producing "Failed to upload da".
+        """
+        cmd = self._base_cmd() + list(sub_args)
         pl = self.preloader_var.get().strip()
         da = self.da_var.get().strip()
         # Always pass ABSOLUTE paths so config.preloader is actually loaded
@@ -464,8 +480,8 @@ class MtkFlashApp:
             pl = self.preloader_var.get().strip()
             if pl and os.path.isfile(pl):
                 plan.append(("WRITE preloader (eMMC)",
-                             self._base_cmd() + ["w", "preloader",
-                                                 os.path.abspath(pl)]))
+                             self._full_cmd(["w", "preloader",
+                                             os.path.abspath(pl)])))
             elif not pl:
                 raise ValueError("Preloader write to eMMC is selected, but no "
                                  "preloader file was chosen.")
@@ -477,17 +493,17 @@ class MtkFlashApp:
                 raise ValueError(f"{part} is selected but no image file was chosen.")
             if not os.path.isfile(img):
                 raise ValueError(f"{part} image not found: {img}")
-            plan.append((f"WRITE {part}", self._base_cmd() + ["w", part, img]))
+            plan.append((f"WRITE {part}", self._full_cmd(["w", part, img])))
         for part in ("userdata", "cache"):
             if self.erase_vars[part].get():
-                plan.append((f"ERASE {part}", self._base_cmd() + ["e", part]))
+                plan.append((f"ERASE {part}", self._full_cmd(["e", part])))
         if self.reset_var.get():
-            plan.append(("RESET", self._base_cmd() + ["reset"]))
+            plan.append(("RESET", self._full_cmd(["reset"])))
         return plan
 
     # -- size validation -------------------------------------------------- #
     def _read_partition_sizes(self):
-        cmd = self._base_cmd() + ["printgpt"]
+        cmd = self._full_cmd(["printgpt"])
         try:
             proc = subprocess.run(cmd, cwd=self.mtk_dir,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -663,7 +679,7 @@ class MtkFlashApp:
         self._set_busy(True)
         threading.Thread(
             target=self._run_worker,
-            args=([("TEST printgpt", self._base_cmd() + ["printgpt"])], True),
+            args=([("TEST printgpt", self._full_cmd(["printgpt"]))], True),
             daemon=True).start()
 
     def _run_size_check(self):
