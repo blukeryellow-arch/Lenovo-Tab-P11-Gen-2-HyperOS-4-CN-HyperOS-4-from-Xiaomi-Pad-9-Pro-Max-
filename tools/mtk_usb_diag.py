@@ -137,8 +137,12 @@ def main():
             print("  1) Disconnect the phone's USB cable.")
             print("  2) Run Zadig: Options -> List All Devices -> select the "
                   "MediaTek")
-            print("     BROM device (VID 0xE8D) -> Driver: libusb-win32 -> "
+            print("     BROM device (VID 0xE8D) -> Driver: libusbK -> "
                   "Replace Driver.")
+            print("     (libusbK is the MOST STABLE choice here. libusb-win32 is")
+            print("      notably flaky on Windows and a common cause of this")
+            print("      intermittent '[Errno None] Other error'. libusbK is NOT")
+            print("      WinUSB or UsbDk. Zadig installs the libusbk.dll it needs.)")
             print("  3) Reconnect the phone, re-enter BROM (testpoint), "
                   "and re-run this diagnostic.")
             print("Expected: FOUND 1 MediaTek device(s): VID:0xe8d PID:0x3")
@@ -158,7 +162,8 @@ def main():
             print("  b) Wrong USB cable/port — use a direct, good cable.")
             print("  c) BROM device has no libusb driver — install it with Zadig:")
             print("       Options -> List All Devices -> select the MediaTek BROM")
-            print("       device -> Driver: libusb-win32 (or WinUSB) -> Replace Driver.")
+            print("       device -> Driver: libusbK (preferred) or libusb-win32")
+            print("       -> Replace Driver. libusbK is the most stable option.")
             print("  d) Driver bound to a kernel driver — Zadig replace resolves it.")
         else:
             print(f"FOUND {len(found)} MediaTek device(s):")
@@ -182,7 +187,8 @@ def main():
                 elif result["err"] is not None:
                     print(f"    open: FAILED — {type(result['err']).__name__}: "
                           f"{result['err']}")
-                    print("    FIX: install libusb-win32/WinUSB driver via Zadig")
+                    print("    FIX: install libusbK (preferred) or libusb-win32")
+                    print("         driver via Zadig on this exact device")
                     print("         on this exact device (see above).")
                 else:
                     cfg = result["cfg"]
@@ -193,7 +199,7 @@ def main():
     print("If any step above shows MISSING/FAILED/NO device, follow the FIX")
     print("lines printed next to it. The typical root cause for 'Operation not")
     print("supported' is a missing libusb DLL or a BROM device without a")
-    print("libusb-win32/WinUSB driver (fix with Zadig).")
+    print("libusbK (preferred) or libusb-win32/WinUSB driver (fix with Zadig).")
     print("Re-run this diagnostic after each fix until every step is OK.")
 
 

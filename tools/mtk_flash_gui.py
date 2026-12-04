@@ -781,14 +781,16 @@ class MtkFlashApp:
                         self._log(
                             "!! USB/LIBUSB ERROR — MTKClient cannot see or open "
                             "the device. This is a DRIVER issue, not a flash "
-                            "issue. Most common cause after a reconnect: the "
-                            "Zadig libusb-win32 driver got removed/rebound by "
-                            "Windows. Fix: (1) re-run Zadig (Options -> List "
-                            "All Devices), select the MediaTek BROM device "
-                            "(VID 0xE8D), Driver: libusb-win32 -> Replace "
-                            "Driver; (2) run tools/mtk_usb_diag.py and confirm "
-                            "FOUND 1 MediaTek device VID:0xe8d; (3) re-enter "
-                            "BROM via testpoint and retry.")
+                            "issue. Most common cause: the Zadig driver got "
+                            "removed/rebound by Windows, or libusb-win32 is "
+                            "flaky (a known cause of intermittent '[Errno "
+                            "None] Other error'). Fix: (1) re-run Zadig "
+                            "(Options -> List All Devices), select the "
+                            "MediaTek BROM device (VID 0xE8D), Driver: "
+                            "libusbK (PREFERRED, most stable) -> Replace "
+                            "Driver; (2) run tools/mtk_usb_diag.py and "
+                            "confirm FOUND 1 MediaTek device VID:0xe8d; "
+                            "(3) re-enter BROM via testpoint and retry.")
                 elif kind == "failed":
                     label, rc = payload
                     self._set_busy(False)
