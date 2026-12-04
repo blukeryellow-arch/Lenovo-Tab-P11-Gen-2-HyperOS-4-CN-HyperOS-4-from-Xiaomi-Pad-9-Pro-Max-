@@ -538,6 +538,7 @@ class MtkFlashApp:
         for label, argv in plan:
             if self.proc and self.proc.poll() is not None:
                 self._log(f"\n[stopped before: {label}]")
+                self.proc = None
                 return
             self._log(f"\n>>> {label}\n$ " + " ".join(argv))
             try:
@@ -547,6 +548,7 @@ class MtkFlashApp:
                     text=True, bufsize=1)
             except OSError as e:
                 self._log(f"[error launching]: {e}")
+                self.proc = None
                 self.output_queue.put(("finished", None))
                 return
             assert self.proc.stdout is not None
@@ -557,6 +559,9 @@ class MtkFlashApp:
             rc = self.proc.wait()
             joined = "".join(output_lines)
             self.output_queue.put(("done", (label, rc, joined)))
+            # Reset the handle so a completed (even successful) process is not
+            # mistaken for a stopped one on the next loop iteration.
+            self.proc = None
             if rc != 0:
                 self._log(f"\n[FAILED: {label} exit code {rc} — stopping plan]")
                 self.output_queue.put(("failed", (label, rc)))
