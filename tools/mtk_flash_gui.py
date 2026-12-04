@@ -758,14 +758,21 @@ class MtkFlashApp:
                     # Detect USB/libusb backend failure — not a flash issue.
                     if ("Operation not supported or unimplemented" in joined or
                             "NotImplementedError" in joined or
-                            "Couldn't get device configuration" in joined):
+                            "Couldn't get device configuration" in joined or
+                            "[Errno None] Other error" in joined or
+                            "USBError" in joined or
+                            "libusb_get_device_list" in joined):
                         self._log(
-                            "!! USB/LIBUSB ERROR — MTKClient cannot open the "
-                            "device. This is a DRIVER issue, not a flash issue. "
-                            "Fix: (1) verify mtkclient\\Windows\\libusb-1.0.dll "
-                            "exists; (2) install the libusb-win32/WinUSB driver "
-                            "on the MediaTek BROM device with Zadig; (3) use a "
-                            "good USB cable and confirm the device shows in BROM.")
+                            "!! USB/LIBUSB ERROR — MTKClient cannot see or open "
+                            "the device. This is a DRIVER issue, not a flash "
+                            "issue. Most common cause after a reconnect: the "
+                            "Zadig libusb-win32 driver got removed/rebound by "
+                            "Windows. Fix: (1) re-run Zadig (Options -> List "
+                            "All Devices), select the MediaTek BROM device "
+                            "(VID 0xE8D), Driver: libusb-win32 -> Replace "
+                            "Driver; (2) run tools/mtk_usb_diag.py and confirm "
+                            "FOUND 1 MediaTek device VID:0xe8d; (3) re-enter "
+                            "BROM via testpoint and retry.")
                 elif kind == "failed":
                     label, rc = payload
                     self._set_busy(False)

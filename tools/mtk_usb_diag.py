@@ -120,7 +120,29 @@ def main():
         print("Cannot enumerate — backend did not load. Fix step 3/4 first.")
     else:
         print("Scanning for MediaTek devices (VID 0x0E8D/0x1004/0x22d9/0x0FCE)...")
-        devices = usb.core.find(find_all=True, backend=backend)
+        try:
+            devices = usb.core.find(find_all=True, backend=backend)
+        except usb.core.USBError as exc:
+            # Enumeration itself failed (e.g. "[Errno None] Other error").
+            # This is almost always a broken/missing driver binding after a
+            # reconnect — libusb cannot list devices at all.
+            print(f"ENUMERATION FAILED: {type(exc).__name__}: {exc}")
+            print("libusb could not even list USB devices. On Windows this "
+                  "means the")
+            print("Zadig libusb-win32 driver binding was lost (Windows "
+                  "re-bound the")
+            print("BROM device after a reconnect) or the libusb DLL is "
+                  "broken.")
+            print("FIX:")
+            print("  1) Disconnect the phone's USB cable.")
+            print("  2) Run Zadig: Options -> List All Devices -> select the "
+                  "MediaTek")
+            print("     BROM device (VID 0xE8D) -> Driver: libusb-win32 -> "
+                  "Replace Driver.")
+            print("  3) Reconnect the phone, re-enter BROM (testpoint), "
+                  "and re-run this diagnostic.")
+            print("Expected: FOUND 1 MediaTek device(s): VID:0xe8d PID:0x3")
+            devices = None
         found = []
         if devices is None:
             print("No USB devices enumerable via libusb.")
