@@ -28,6 +28,16 @@ import sys
 MTK_VID = [0x0E8D, 0x1004, 0x22d9, 0x0FCE]
 
 
+def _try_open(dev, result):
+    """Attempt to open a device. On BROM, set_configuration() may block,
+    so callers run this in a thread with a timeout."""
+    try:
+        dev.set_configuration()
+        result["cfg"] = dev.get_active_configuration()
+    except Exception as e:
+        result["err"] = e
+
+
 def banner(title):
     print("\n" + "=" * 68)
     print(title)
@@ -133,15 +143,28 @@ def main():
             for dev in found:
                 print(f"  VID:{hex(dev.idVendor)} PID:{hex(dev.idProduct)} "
                       f"bus:{dev.bus} dev:{dev.address}")
-                # Try to open it (this is where the original error occurs).
-                try:
-                    dev.set_configuration()
-                    cfg = dev.get_active_configuration()
-                    print(f"    open: OK  (configuration {cfg.bConfigurationValue})")
-                except Exception as e:
-                    print(f"    open: FAILED — {type(e).__name__}: {e}")
+                # Try to open it. On BROM devices set_configuration() can
+                # BLOCK indefinitely, so run it in a thread with a timeout
+                # and report the outcome without hanging the diagnostic.
+                import threading
+
+                result = {"cfg": None, "err": None}
+                t = threading.Thread(target=_try_open, args=(dev, result),
+                                     daemon=True)
+                t.start()
+                t.join(timeout=8)
+                if t.is_alive():
+                    print("    open: UNKNOWN — device open call BLOCKED "
+                          "(common on BROM; MTKClient handles this).")
+                    print("    -> Device IS visible; test with MTKClient printgpt.")
+                elif result["err"] is not None:
+                    print(f"    open: FAILED — {type(result['err']).__name__}: "
+                          f"{result['err']}")
                     print("    FIX: install libusb-win32/WinUSB driver via Zadig")
                     print("         on this exact device (see above).")
+                else:
+                    cfg = result["cfg"]
+                    print(f"    open: OK  (configuration {cfg.bConfigurationValue})")
 
     # ---- Verdict ----
     banner("VERDICT")
