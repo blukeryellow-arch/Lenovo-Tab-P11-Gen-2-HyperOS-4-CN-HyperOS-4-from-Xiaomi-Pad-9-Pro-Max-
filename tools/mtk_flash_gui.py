@@ -41,6 +41,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -223,6 +224,9 @@ class MtkFlashApp:
         self.proc = None
         self.busy = False
         self.device_cid = None
+        # Per-command timeout (seconds). A hung mtk.py (DA/EMI stuck) must
+        # not freeze the GUI — kill it after this and report.
+        self.cmd_timeout = 300
 
         root.title("MTKClient Flash GUI — Redmi 9C / MT6765 (BROM)")
         root.geometry("860x680")
@@ -552,21 +556,85 @@ class MtkFlashApp:
                 self.output_queue.put(("finished", None))
                 return
             assert self.proc.stdout is not None
+
+            # Read output in a dedicated thread so we can enforce a timeout
+            # and detect EMI rejection live — otherwise mtk.py can hang
+            # forever (e.g. DA stuck after "Jumping to 0x200000") and the
+            # GUI freezes.
             output_lines = []
-            for line in self.proc.stdout:
-                output_lines.append(line)
-                self.output_queue.put(("out", line))
-            rc = self.proc.wait()
+            emi_seen = {"v": False}
+
+            def _reader():
+                try:
+                    for line in self.proc.stdout:
+                        output_lines.append(line)
+                        self.output_queue.put(("out", line))
+                        if ("Failed to dump preloader from ram" in line or
+                                "Emi data NOT accepted" in line):
+                            emi_seen["v"] = True
+                except Exception:
+                    pass
+                try:
+                    self.proc.wait()
+                except Exception:
+                    pass
+
+            reader = threading.Thread(target=_reader, daemon=True)
+            reader.start()
+            reader.join(timeout=self.cmd_timeout)
+            timed_out = reader.is_alive()
+
+            if timed_out:
+                # Process did not finish within the timeout — kill it.
+                self._log(f"\n[TIMEOUT: {label} exceeded {self.cmd_timeout}s — "
+                          f"killing process]")
+                self._terminate_proc()
+                reader.join(timeout=5)
+                joined = "".join(output_lines)
+                self.output_queue.put(("done", (label, -1, joined)))
+                self.output_queue.put(
+                    ("failed", (label,
+                                f"timeout after {self.cmd_timeout}s "
+                                "(process was still running — likely DA/EMI hang)")))
+                self.proc = None
+                return
+
+            rc = self.proc.poll() if self.proc else -1
             joined = "".join(output_lines)
             self.output_queue.put(("done", (label, rc, joined)))
             # Reset the handle so a completed (even successful) process is not
             # mistaken for a stopped one on the next loop iteration.
             self.proc = None
+
+            if emi_seen["v"] or ("Emi data NOT accepted" in joined):
+                self._log(
+                    "\n!! EMI/DRAM REJECTION — DA could not read the preloader. "
+                    "The preloader is missing/invalid or its CID does not match "
+                    "the device. Stopping plan; fix the preloader and retry.")
+                self.output_queue.put(
+                    ("failed", (label, "EMI rejection — bad/missing preloader")))
+                return
             if rc != 0:
                 self._log(f"\n[FAILED: {label} exit code {rc} — stopping plan]")
                 self.output_queue.put(("failed", (label, rc)))
                 return
         self.output_queue.put(("finished", None))
+
+    def _terminate_proc(self):
+        """Best-effort kill of the running mtk.py process."""
+        p = self.proc
+        if p is None:
+            return
+        try:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
+        self.proc = None
 
     def _run_test(self):
         if self.busy:
