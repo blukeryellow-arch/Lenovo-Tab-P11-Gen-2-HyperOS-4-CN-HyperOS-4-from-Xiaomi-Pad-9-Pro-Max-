@@ -1,6 +1,6 @@
 # Skąd wziąć AOSP (5 źródeł, sprawdzone 2026-12-07)
 
-Pytanie brzmiało: „znajdź skądinąd AOSP". Odpowiedź ma dwie warstwy — **skąd**
+Pytanie brzmiało: „znajdź skądinąd AOSP”. Odpowiedź ma dwie warstwy — **skąd**
 i **czym to otworzyć**, bo poza Google CI prawie wszystko jest w formacie
 `system-*.img.xz`, a nie ZIP.
 
@@ -33,7 +33,7 @@ TrebleDroid AOSP"), `TrebleDroid/treble_experimentations`, oraz oryginał
 listopad 2022** — czyli Android 12; dla A13 jest bezużyteczne, o czym łatwo
 zapomnieć, bo linki do niego krążą po forach).
 
-**Dlaczego PIN, a nie „latest":** `kx` ma zaszyte konkretne tagi. Zmiana builda
+**Dlaczego PIN, a nie „latest”:** `kx` ma zaszyte konkretne tagi. Zmiana builda
 w trakcie = inna baza niż ta, którą już wgrałeś. Aktualizacja ma być świadomą
 decyzją, nie efektem „a może nowsze”.
 
@@ -73,7 +73,7 @@ niedostępne mimo poprawnego pobrania. Teraz obsługiwane są trzy warstwy:
 | system plików | **ext4 bez mount, bez roota, bez e2fsprogs** | `img.ext4_extract()` |
 
 Czytnik ext4 obsługuje extent tree (z drzewami wielopoziomowymi), klasyczne
-bloki pośrednie, „fast symlinks", pliki sparse i 64-bitowe rozmiary. Nie jest
+bloki pośrednie, „fast symlinks”, pliki sparse i 64-bitowe rozmiary. Nie jest
 ogólnym narzędziem — ma pokryć `system` z GSI i tyle.
 
 **Dowód, nie deklaracja:** test buduje prawdziwy ext4 przez `mke2fs`, wkłada
