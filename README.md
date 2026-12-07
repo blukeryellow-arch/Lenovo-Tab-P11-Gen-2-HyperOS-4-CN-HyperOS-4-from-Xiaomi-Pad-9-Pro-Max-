@@ -40,7 +40,9 @@ unzip MysticalOS-AOSP17-microG-TB350FU.zip
 
 # 2) fastbootd (nie bootloader!) — tylko partycje logiczne
 adb reboot fastboot
+fastboot erase system
 fastboot flash system system.img
+fastboot -w                 # bez tego stary /data = bootloop
 fastboot reboot
 ```
 
@@ -53,10 +55,13 @@ rollback i diagnostyka bootloopu: [`docs/WGRANIE.md`](docs/WGRANIE.md).
 ```bash
 pip install pytest                        # opcjonalnie, do testów
 python3 -m kx doctor                      # co jest w środowisku
-python3 -m pytest tests/ -q               # 105 testów (super, avb, axml, microG, pipeline)
+python3 -m pytest tests/ -q               # 123 testów (super, avb, axml, microG, pipeline, tape)
 
-# potrzebny ZIP GSI Android 17 arm64 bez GMS (link w docs/MICROG.md)
-python3 -m kx gsi aosp-arm64-13.zip --require-sdk 33    # brama: API 33 + bez GMS
+# skąd wziąć bazę: strona Google daje tylko GSI z GMS, wariant vanilla jest na CI
+python3 -m kx gsi --where 33              # -> ci.android.com, gałąź aosp-android13-gsi
+
+# brama: API musi być 33 i w obrazie nie może być GMS
+python3 -m kx gsi aosp_arm64-img-<build>.zip --require-sdk 33
 
 python3 -m kx build \
   --gsi aosp-arm64-13.zip \
@@ -79,7 +84,8 @@ Wszystko w Pythonie, bez zależności — działa też w Termuxie na samym table
 | Komenda | Co robi |
 |---|---|
 | `kx gsi` | co jest w GSI: API, GMS, czcionka; `--require-sdk 33` to twarda brama |
-| `kx treble` | czy system SDK 37 wstanie na tym vendorze — rachunek Treble z Twoich HAL |
+| `kx gsi --where 33` | gdzie pobrać GSI **bez GMS** (AOSP CI; strona Google ma tylko GMS) |
+| `kx treble` | czy GSI wstanie na tym vendorze: HAL-e, VNDK + oficjalne kryterium Google |
 | `kx doctor` | stan środowiska i brakujące narzędzia |
 | `kx super img` | podgląd `super.img` (grupy, partycje, offsety) |
 | `kx super --unpack DIR` | rozpakowanie partycji logicznych (odpowiednik `lpunpack`) |
@@ -97,7 +103,7 @@ Wszystko w Pythonie, bez zależności — działa też w Termuxie na samym table
 ```
 kx/            biblioteki (lp, img, avb, props, axml, elf, vndk_lite, microg, debloat, pipeline)
 device/        profile urządzeń — wartości zmierzone, nie zgadywane
-tests/         105 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
+tests/         123 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
 docs/          DECYZJE.md, OFICJALNE-WYMAGANIA-GSI.md, BAZA-A13-WYGLAD-A17.md,
                WGRANIE.md (instrukcja), MICROG.md, TUNING.md
 .github/       CI: testy + budowa + artefakty

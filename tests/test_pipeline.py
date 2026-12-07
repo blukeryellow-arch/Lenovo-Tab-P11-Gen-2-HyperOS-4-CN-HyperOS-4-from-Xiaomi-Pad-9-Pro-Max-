@@ -275,3 +275,39 @@ def test_microg_min_sdk_uses_base_sdk_not_a_hardcoded_17(tmp_path):
     source = inspect.getsource(pipeline.stage_microg)
     assert "plan.base_sdk" in source
     assert "device_sdk = 37" not in source
+
+
+# --------------------------------------------------------------------------
+# system.img must be exactly as long as system_a
+# --------------------------------------------------------------------------
+
+def test_pad_to_exact_partition_size(tmp_path):
+    img_path = tmp_path / "system.img"
+    img_path.write_bytes(b"\x00" * 4096)
+    pipeline._pad_to(img_path, 16384)
+    assert img_path.stat().st_size == 16384
+    assert img_path.read_bytes()[4096:] == b"\x00" * 12288
+
+
+def test_pad_to_is_a_noop_at_exact_size(tmp_path):
+    img_path = tmp_path / "system.img"
+    img_path.write_bytes(b"x" * 8192)
+    pipeline._pad_to(img_path, 8192)
+    assert img_path.stat().st_size == 8192
+
+
+def test_pad_to_refuses_an_oversized_image(tmp_path):
+    """Lepszy błąd w buildzie niż obraz, który fastboot odrzuci po 20 minutach."""
+    img_path = tmp_path / "system.img"
+    img_path.write_bytes(b"\x00" * 8192)
+    with pytest.raises(pipeline.PipelineError, match="nie mieści się w partycji"):
+        pipeline._pad_to(img_path, 4096)
+
+
+def test_erofs_blocksize_is_pinned():
+    """mkfs.erofs musi dostać -b 4096: tablet ma 4 KiB strony, a domyślne
+    zachowanie narzędzia zmieniało się między wersjami erofs-utils."""
+    import inspect
+
+    source = inspect.getsource(pipeline.stage_package)
+    assert '"-b", "4096"' in source

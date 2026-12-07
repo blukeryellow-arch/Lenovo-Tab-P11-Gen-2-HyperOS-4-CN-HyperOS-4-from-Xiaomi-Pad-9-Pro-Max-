@@ -386,9 +386,13 @@ def stage_theme(plan: Plan, tree: Path, device: dict) -> dict:
                                 generate_animation=plan.theme_animation)
     if plan.overlays_dir:
         theme.install_overlays(plan.overlays_dir, tree, result)
-    elif plan.theme_animation:
+    else:
+        # Bez aapt2 nie ma RRO: wygląd opiera się wtedy wyłącznie na plikach
+        # (czcionki, animacja, dźwięki, tapety). Trzeba to powiedzieć wprost,
+        # bo kolory i promienie zostają AOSP-owe z Androida 13.
         result.warnings.append(
-            "nakładki RRO nie dołączone: brak --overlays (wymaga aapt2, CI robi to samo)")
+            "nakładki RRO nie dołączone: brak --overlays (wymaga aapt2 w CI/lokalnie) "
+            "— kolory i promienie pozostają z Android 13")
     util.log(theme.summary_text(result))
     report = result.to_dict()
 
@@ -474,11 +478,18 @@ def stage_package(plan: Plan, tree: Path, device: dict) -> dict:
     device_fs = (device.get("verified", {}).get("filesystem")
                  or device.get("partitions", {}).get("system", {}).get("filesystem")
                  or "erofs")
+    if size % 4096:
+        raise PipelineError(f"rozmiar system {size} nie jest wielokrotnością 4096")
     if util.find_tool("mkfs.erofs") or device_fs == "erofs":
         target = out / "system.img"
-        args = ["mkfs.erofs", "-zlz4hc", "-T", "0", "--all-root", str(target), str(tree)]
+        args = ["mkfs.erofs", "-zlz4hc", "-T", "0", "--all-root",
+                "-b", "4096", str(target), str(tree)]
         try:
             util.run(args, capture_output=True)
+            # erofs nie zna rozmiaru partycji — dopełniamy zerami do dokładnie
+            # takiego rozmiaru, jaki ma system_a (inaczej verify i fastboot
+            # dostają obraz innej długości niż partycja)
+            _pad_to(target, size)
             report["filesystem"] = "erofs"
         except util.ToolError as exc:
             erofs_note = str(exc)
@@ -517,6 +528,20 @@ def stage_package(plan: Plan, tree: Path, device: dict) -> dict:
     return report
 
 
+def _pad_to(target: Path, size: int) -> None:
+    """Pad a filesystem image with zeros up to the exact partition size."""
+    current = target.stat().st_size
+    if current > size:
+        raise PipelineError(
+            f"{target.name}: {util.human(current)} nie mieści się w partycji "
+            f"{util.human(size)} — zmniejsz obraz (debloat) albo powiększ partycję")
+    if current == size:
+        return
+    with open(target, "r+b") as fh:
+        fh.truncate(size)
+    util.log(f"    dopełniono do {util.human(size)} (było {util.human(current)})")
+
+
 def _build_ext4(tree: Path, target: Path, size: int) -> None:
     mke2fs = util.require_tool("mke2fs", "apt install e2fsprogs")
     if size % 4096:
@@ -527,10 +552,7 @@ def _build_ext4(tree: Path, target: Path, size: int) -> None:
     util.run([mke2fs, "-t", "ext4", "-b", "4096", "-O", "^metadata_csum,^64bit",
               "-L", "system", "-d", str(tree), str(target), f"{size // 4096}"],
              capture_output=True)
-    if target.stat().st_size != size:
-        # mke2fs honours the block count but some builds pad; force exact size
-        with open(target, "r+b") as fh:
-            fh.truncate(size)
+    _pad_to(target, size)
 
 
 # --------------------------------------------------------------------------
