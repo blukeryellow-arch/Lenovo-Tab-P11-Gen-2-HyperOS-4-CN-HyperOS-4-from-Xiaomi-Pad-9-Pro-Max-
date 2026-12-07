@@ -1,11 +1,15 @@
-name: AOSP 17 + microG (TB350FU)
+name: MysticalOS A13 + wygląd A17 + microG (TB350FU)
 
 on:
   workflow_dispatch:
     inputs:
       gsi_url:
-        description: "URL ZIP GSI Android 17 arm64 (bez GMS)"
+        description: "URL ZIP GSI Android 13 arm64 (baza, BEZ GMS) — API musi być 33"
         required: true
+        default: ""
+      assets_url:
+        description: "URL ZIP obrazu AOSP 17 — z niego bierzemy czcionki/bootanimację/dźwięki"
+        required: false
         default: ""
       system_size:
         description: "Rozmiar partycji system (bajty) — domyślnie z profilu device/tb350fu.json"
@@ -76,16 +80,72 @@ jobs:
           assert d["verified"]["filesystem"] == "erofs"
           PY
 
-      - name: Budowa (8 etapów)
+      - name: Pobierz GSI (baza + zasoby wyglądu)
+        env:
+          GSI_URL: ${{ inputs.gsi_url }}
+          ASSETS_URL: ${{ inputs.assets_url }}
+        run: |
+          mkdir -p work/theme-in
+          python - <<'PY'
+          import os, pathlib
+          from kx import gsi
+          import urllib.request
+
+          def fetch(url, dest):
+              pathlib.Path(dest).parent.mkdir(parents=True, exist_ok=True)
+              if pathlib.Path(dest).exists():
+                  return dest
+              with urllib.request.urlopen(url, timeout=120) as r, open(dest, "wb") as f:
+                  while True:
+                      b = r.read(1 << 20)
+                      if not b:
+                          break
+                      f.write(b)
+              return dest
+
+          base = fetch(os.environ["GSI_URL"], "work/theme-in/base.zip")
+          info = gsi.inspect(base)
+          print(gsi.summary_text(info))
+          gsi.require_sdk(info, 33)          # twarda bramka: API 33 + bez GMS
+          print("baza OK:", info.api_name)
+
+          assets = os.environ.get("ASSETS_URL")
+          if assets:
+              a = fetch(assets, "work/theme-in/a17.zip")
+              ai = gsi.inspect(a)
+              print("zasoby:", ai.api_name, "| czcionka:", ai.font)
+          PY
+
+      - name: Podsumowanie zasobów
+        run: ls -la work/theme-in
+
+      - name: Budowa (9 etapów)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ARGS=(build --work work --gsi-url "${{ inputs.gsi_url }}")
+          ARGS=(build --work work --gsi-url "${{ inputs.gsi_url }}" --base-sdk 33)
           if [ -n "${{ inputs.system_size }}" ]; then
             ARGS+=(--system-size "${{ inputs.system_size }}")
           fi
           if [ "${{ inputs.skip_debloat }}" = "true" ]; then
             ARGS+=(--skip-debloat)
+          fi
+          if [ -f work/theme-in/a17.zip ]; then
+            ARGS+=(--assets-from work/theme-in/a17.zip)
+          fi
+          # nakładki RRO: źródła -> aapt2 -> overlay/
+          if command -v aapt2 >/dev/null; then
+            python - <<'PY'
+          from kx import theme
+          theme.write_overlay_sources("work/overlay-src")
+          PY
+            aapt2 compile --dir work/overlay-src/res -o work/overlay-flat.zip
+            mkdir -p work/overlay-out
+            aapt2 link -o work/overlay-out/MysticalAosp17.apk \
+              -I "$ANDROID_HOME/platforms/android-33/android.jar" \
+              --manifest work/overlay-src/AndroidManifest.xml \
+              work/overlay-flat.zip
+            ARGS+=(--overlays work/overlay-out)
           fi
           python -m kx "${ARGS[@]}"
 
@@ -106,7 +166,7 @@ jobs:
           print("\n| plik | rozmiar | sha256 |\n|---|---|---|")
           for name, info in m.items():
               print(f"| `{name}` | {info['size']} | `{info['sha256'][:16]}…` |")
-          for r in ("debloat", "microg", "identity", "verify"):
+          for r in ("debloat", "microg", "identity", "theme", "verify"):
               p = pathlib.Path(f"work/reports/{r}.json")
               if p.exists():
                   print(f"\n<details><summary>raport {r}</summary>\n\n```json\n"

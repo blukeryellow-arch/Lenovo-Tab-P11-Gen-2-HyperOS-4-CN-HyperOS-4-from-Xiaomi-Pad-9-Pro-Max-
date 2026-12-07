@@ -7,8 +7,8 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import (__version__, avb, debloat, img, lp, microg, pipeline, treble,
-               util, vndk_lite)
+from . import (__version__, avb, debloat, gsi, img, lp, microg, pipeline, theme,
+               treble, util, vndk_lite)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,6 +32,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--system-size", type=int, default=3_489_660_928,
                          help="rozmiar partycji system w bajtach (PS na TB350FU)")
     p_build.add_argument("--version-id", default="1.0", help="wersja wydania")
+    p_build.add_argument("--base-sdk", type=int, default=33,
+                         help="API bazy (domyślnie 33 = Android 13); GSI o innym API zostanie odrzucone")
+    p_build.add_argument("--allow-api-mismatch", action="store_true",
+                         help="nie sprawdzaj API bazy (na własne ryzyko: bootloop/lag)")
+    p_build.add_argument("--assets-from", help="ZIP GSI AOSP 17 albo katalog: stamtąd bierzemy "
+                                               "czcionki, bootanimację, dźwięki, tapety")
+    p_build.add_argument("--no-theme", action="store_true", help="bez wyglądu AOSP 17")
+    p_build.add_argument("--no-animation", action="store_true",
+                         help="nie generuj bootanimacji, gdy brak zasobów")
+    p_build.add_argument("--overlays", help="katalog ze skompilowanymi RRO (aapt2)")
     p_build.add_argument("--stages", default=",".join(pipeline.STAGES),
                          help="etapy do wykonania (domyślnie wszystkie)")
     p_build.add_argument("--microg-offline", help="katalog z GmsCore.apk/GsfProxy.apk/"
@@ -94,6 +104,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver = sub.add_parser("verify", help="sprawdź artefakty (obraz, vbmeta, sumy)")
     p_ver.add_argument("path", help="katalog out/ albo pojedynczy plik")
 
+    # -- gsi --------------------------------------------------------------
+    p_gsi = sub.add_parser("gsi", help="co jest w GSI: API, GMS, czcionka, animacja")
+    p_gsi.add_argument("zip")
+    p_gsi.add_argument("--json", action="store_true")
+    p_gsi.add_argument("--require-sdk", type=int, help="kod wyjścia !=0, gdy API się nie zgadza")
+
     # -- treble -----------------------------------------------------------
     p_tr = sub.add_parser("treble",
                           help="czy system SDK X wstanie na vendorze tego tabletu (rachunek Treble)")
@@ -133,6 +149,22 @@ def main(argv: list[str] | None = None) -> int:
 
 def _dispatch(args) -> int:
     command = args.command
+
+    if command == "gsi":
+        info = gsi.inspect(args.zip)
+        if args.json:
+            import json
+            print(json.dumps(info.to_dict(), indent=2, ensure_ascii=False))
+        else:
+            print(gsi.summary_text(info))
+        if args.require_sdk:
+            try:
+                gsi.require_sdk(info, args.require_sdk)
+            except gsi.GsiError as exc:
+                util.error(str(exc))
+                return util.EXIT_UNSAFE
+            util.ok(f"API zgodne z wymaganym {args.require_sdk}")
+        return 0
 
     if command == "treble":
         device = pipeline.load_device(getattr(args, "device", "tb350fu"))
@@ -177,6 +209,12 @@ def _dispatch(args) -> int:
             skip_debloat=args.skip_debloat,
             offline_microg=Path(args.microg_offline) if args.microg_offline else None,
             dry_run=args.dry_run,
+            base_sdk=args.base_sdk,
+            allow_api_mismatch=args.allow_api_mismatch,
+            theme=not args.no_theme,
+            theme_assets=Path(args.assets_from) if args.assets_from else None,
+            theme_animation=not args.no_animation,
+            overlays_dir=Path(args.overlays) if args.overlays else None,
         )
         stages = tuple(s.strip() for s in args.stages.split(",") if s.strip())
         unknown = set(stages) - set(pipeline.STAGES)

@@ -1,7 +1,9 @@
-# MysticalOS — AOSP 17 + microG na Lenovo Tab P11 Gen 2 (TB350FU)
+# MysticalOS — Android 13 pod maską, AOSP 17 na wierzchu (TB350FU)
 
-Custom ROM bez GMS: **czysty AOSP 17 (API 37)** z wbudowanym **microG**, zbudowany
-specjalnie pod `TB350FU` — Wi-Fi, Helio G99 (mt6789 / `ro.hardware=mt8781`).
+**Framework = Android 13 (API 33)** — dokładnie ten API, na którym zbudowano ten
+tablet. **Wygląd = AOSP 17** (czcionki, bootanimacja, dźwięki, tapety, nakładki
+kolorów/kształtów). Bez GMS, z **microG**. Pod `TB350FU` — Wi-Fi, Helio G99
+(mt6789 / `ro.hardware=mt8781`).
 
 > **Zanim wgrasz:** przeczytaj [`docs/DECYZJE.md`](docs/DECYZJE.md). Jest tam
 > tabela „✅ zmierzone na Twoim tablecie / ❓ do sprawdzenia po pierwszym bootcie”.
@@ -13,14 +15,17 @@ specjalnie pod `TB350FU` — Wi-Fi, Helio G99 (mt6789 / `ro.hardware=mt8781`).
 
 | | |
 |---|---|
-| Baza | GSI **AOSP 17 arm64, bez GMS** (Google, build `CP2A.*`, API 37) |
+| Baza | GSI **AOSP 13 arm64, bez GMS** (API 33) — walidowane przed budową |
+| Wygląd | zasoby z obrazu AOSP 17: Roboto Flex, bootanimacja, dźwięki UI, tapety + RRO |
 | Nakładka | microG: `GmsCore` + `GsfProxy` + `FakeStore` w `priv-app` + allowlisty uprawnień |
 | Usunięte | GMS, Play Store, telemetria — wg profilu `device/tb350fu.json` |
 | Zostaje | jądro Lenovo 5.10, `vendor`, `product`, `odm` — **nie ruszamy** |
 | Partycja system | dokładnie **3 437 420 544 B** (6 713 712 sektorów z bugreportu), **erofs** |
 | AVB | Twój stockowy vbmeta z `flags=3` (`--disable-verity --disable-verification`) |
 
-Nie podmieniam `ro.build.version.sdk`. SDK zostaje **37**. Żadnego „udawania Androida 13”.
+Numerki zostają **prawdziwe**: `ro.build.version.sdk=33`. Podmiana na 37 na bazie
+A13 to gwarantowany `NoSuchMethodError` w `system_server`. Wygląd bierzemy z plików,
+nie z nagłówków — patrz [`docs/BAZA-A13-WYGLAD-A17.md`](docs/BAZA-A13-WYGLAD-A17.md).
 
 ## Instalacja w skrócie
 
@@ -48,18 +53,23 @@ rollback i diagnostyka bootloopu: [`docs/WGRANIE.md`](docs/WGRANIE.md).
 ```bash
 pip install pytest                        # opcjonalnie, do testów
 python3 -m kx doctor                      # co jest w środowisku
-python3 -m pytest tests/ -q               # 77 testów (super, avb, axml, microG, pipeline)
+python3 -m pytest tests/ -q               # 105 testów (super, avb, axml, microG, pipeline)
 
 # potrzebny ZIP GSI Android 17 arm64 bez GMS (link w docs/MICROG.md)
+python3 -m kx gsi aosp-arm64-13.zip --require-sdk 33    # brama: API 33 + bez GMS
+
 python3 -m kx build \
-  --gsi aosp-arm64-exp-CP2A.*-*.zip \
+  --gsi aosp-arm64-13.zip \
+  --assets-from aosp-arm64-17.zip \
+  --base-sdk 33 \
   --work work
 ```
 
 Wynik: `work/out/system.img`, `work/out/vbmeta_flags3.img`, `work/out/SHA256SUMS.txt`
 + raporty JSON każdego etapu w `work/reports/`.
 
-W CI: **Actions → „AOSP 17 + microG (TB350FU)” → Run workflow**, podaj `gsi_url`.
+W CI: **Actions → „MysticalOS A13 + wygląd A17 + microG (TB350FU)” → Run workflow**,
+podaj `gsi_url` (baza A13) i opcjonalnie `assets_url` (obraz A17).
 Artefakt: `MysticalOS-AOSP17-microG-TB350FU`.
 
 ## Narzędzia (`kx`)
@@ -68,7 +78,8 @@ Wszystko w Pythonie, bez zależności — działa też w Termuxie na samym table
 
 | Komenda | Co robi |
 |---|---|
-| `kx treble` | **czy system SDK 37 wstanie na tym vendorze** — rachunek Treble z Twoich HAL |
+| `kx gsi` | co jest w GSI: API, GMS, czcionka; `--require-sdk 33` to twarda brama |
+| `kx treble` | czy system SDK 37 wstanie na tym vendorze — rachunek Treble z Twoich HAL |
 | `kx doctor` | stan środowiska i brakujące narzędzia |
 | `kx super img` | podgląd `super.img` (grupy, partycje, offsety) |
 | `kx super --unpack DIR` | rozpakowanie partycji logicznych (odpowiednik `lpunpack`) |
@@ -86,7 +97,7 @@ Wszystko w Pythonie, bez zależności — działa też w Termuxie na samym table
 ```
 kx/            biblioteki (lp, img, avb, props, axml, elf, vndk_lite, microg, debloat, pipeline)
 device/        profile urządzeń — wartości zmierzone, nie zgadywane
-tests/         77 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
+tests/         105 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
 docs/          DECYZJE.md (co zweryfikowane), WGRANIE.md (instrukcja), MICROG.md
 .github/       CI: testy + budowa + artefakty
 ```
@@ -99,9 +110,11 @@ docs/          DECYZJE.md (co zweryfikowane), WGRANIE.md (instrukcja), MICROG.md
 * ✅ **Zweryfikowane na prawdziwych plikach spoza projektu:** parser AXML (26 APK
   z korpusu androguard), parser AVB (big- i little-endian), round-trip sparse,
   budowa i odczyt `super.img` (format liblp v10).
-* ✅ **Boot SDK 37 na vendorze 31 jest policzony, nie zgadywany:** kernel 5.10.209
-  ≥ 5.4, vendor API 31 ≥ 26, VNDK w obrazie systemu, wszystkie wymagane HAL-e
-  obecne (`python3 -m kx treble`). To jest właśnie definicja Treble.
+* ✅ **Wygląd A17 na bazie A13:** assets (czcionki/animacja/dźwięki/tapety) są
+  kopiowane 1:1 z obrazu A17, stylizacja frameworka idzie przez RRO, a build
+  **przerywa się**, jeśli w drzewie pojawi się SDK inny niż 33.
+* ✅ **Treble policzone:** kernel 5.10.209 ≥ 5.4, vendor API 31 ≥ 26, VNDK w
+  obrazie systemu, wszystkie wymagane HAL-e obecne (`python3 -m kx treble`).
 * ❓ **Niesprawdzone, dopóki nie wstanie na tablecie:** 120 Hz, dźwięk/Dolby,
   zachowanie BT przez AIDL shim, rysik, Widevine, kompletność microG.
 

@@ -25,7 +25,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import avb, debloat, img, lp, microg, props, util, vndk_lite
+from . import (avb, debloat, gsi, img, lp, microg, props, theme, util,
+               vndk_lite)
 
 ROOT = Path(__file__).resolve().parent.parent
 DEVICE_DIR = ROOT / "device"
@@ -47,6 +48,12 @@ class Plan:
     microg_pins: dict = field(default_factory=dict)
     skip_debloat: bool = False
     dry_run: bool = False
+    base_sdk: int = 33          # baza: Android 13 (sprawdzone, wstanie na vendorze 31)
+    allow_api_mismatch: bool = False
+    theme: bool = True          # wygląd AOSP 17 na bazie A13
+    theme_assets: Path | None = None   # ZIP/dir z zasobami AOSP 17 (czcionki, animacja)
+    theme_animation: bool = True
+    overlays_dir: Path | None = None   # skompilowane przez aapt2 RRO
 
     @property
     def reports(self) -> Path:
@@ -123,11 +130,21 @@ def stage_fetch(plan: Plan) -> dict:
     else:
         raise PipelineError("brak --gsi (plik zip) ani --gsi-url")
 
+    info = gsi.inspect(local)
+    util.log(gsi.summary_text(info))
+    if not plan.allow_api_mismatch:
+        gsi.require_sdk(info, plan.base_sdk)
+        util.ok(f"baza zgodna: {info.api_name}, bez GMS")
+    else:
+        util.warn("--allow-api-mismatch: pomijam kontrolę wersji bazy")
+
     report = {
         "source": str(local),
         "url": url,
         "size": local.stat().st_size,
         "sha256": util.sha256_file(local),
+        "gsi": info.to_dict(),
+        "baseSdk": plan.base_sdk,
     }
     if plan.gms_dump and Path(plan.gms_dump).exists():
         dump = Path(plan.gms_dump)
@@ -356,6 +373,40 @@ def stage_identity(plan: Plan, tree: Path, device: dict) -> dict:
     return report
 
 
+def stage_theme(plan: Plan, tree: Path, device: dict) -> dict:
+    util.step("theme: wygląd AOSP 17 na bazie Android 13")
+    if not plan.theme:
+        util.warn("pominięte (--no-theme)")
+        report = {"skipped": True}
+        util.write_json(plan.report_path("theme"), report)
+        return report
+
+    result = theme.apply_assets(plan.theme_assets, tree,
+                                generate_animation=plan.theme_animation)
+    if plan.overlays_dir:
+        theme.install_overlays(plan.overlays_dir, tree, result)
+    elif plan.theme_animation:
+        result.warnings.append(
+            "nakładki RRO nie dołączone: brak --overlays (wymaga aapt2, CI robi to samo)")
+    util.log(theme.summary_text(result))
+    report = result.to_dict()
+
+    # the base must stay Android 13 — this is the point of the whole build
+    from . import props
+    for rel in ("system/build.prop", "build.prop"):
+        candidate = tree / rel
+        if candidate.exists():
+            sdk = props.PropFile.load(candidate).get("ro.build.version.sdk")
+            report["sdkInTree"] = sdk
+            if sdk and sdk != str(plan.base_sdk):
+                raise PipelineError(
+                    f"{rel}: ro.build.version.sdk={sdk}, a baza ma być {plan.base_sdk}. "
+                    "Podmiana SDK to nie wygląd — to gwarantowany crash frameworka.")
+            break
+    util.write_json(plan.report_path("theme"), report)
+    return report
+
+
 # --------------------------------------------------------------------------
 # stage: package
 # --------------------------------------------------------------------------
@@ -517,6 +568,16 @@ def stage_verify(plan: Plan, device: dict) -> dict:
         check("vbmeta flags=3", info.flags == 3, f"flags={info.flags}")
         check("vbmeta struktura", not problems, "; ".join(problems))
 
+    # the look must be there, and the framework must not have been relabelled
+    if plan.theme:
+        theme_report = util.read_json_optional(plan.report_path("theme"))
+        check("motyw: czcionka AOSP 17 lub wygenerowana animacja",
+              bool(theme_report.get("fonts")) or bool(theme_report.get("bootAnimation")),
+              "brak czcionek i animacji")
+        sdk_in_tree = theme_report.get("sdkInTree")
+        check("baza pozostała Android 13 (SDK 33)", sdk_in_tree in (None, "33"),
+              f"ro.build.version.sdk={sdk_in_tree}")
+
     # microG must be present in the image that ships
     microg_report = util.read_json(plan.report_path("microg"))
     check("microG: brak problemów", not microg_report.get("problems"),
@@ -546,7 +607,8 @@ def stage_verify(plan: Plan, device: dict) -> dict:
 # orchestration
 # --------------------------------------------------------------------------
 
-STAGES = ("fetch", "unpack", "tree", "debloat", "microg", "identity", "package", "verify")
+STAGES = ("fetch", "unpack", "tree", "debloat", "microg", "identity", "theme",
+          "package", "verify")
 
 
 def run(plan: Plan, stages: tuple[str, ...] = STAGES) -> dict:
@@ -572,6 +634,8 @@ def run(plan: Plan, stages: tuple[str, ...] = STAGES) -> dict:
             summary["stages"]["microg"] = stage_microg(plan, tree, device)
         if "identity" in stages:
             summary["stages"]["identity"] = stage_identity(plan, tree, device)
+        if "theme" in stages:
+            summary["stages"]["theme"] = stage_theme(plan, tree, device)
         if "package" in stages:
             summary["stages"]["package"] = stage_package(plan, tree, device)
         if "verify" in stages:
