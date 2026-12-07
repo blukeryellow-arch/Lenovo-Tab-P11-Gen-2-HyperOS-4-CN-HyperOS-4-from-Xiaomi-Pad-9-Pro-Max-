@@ -72,3 +72,31 @@ i wraca dopiero z pełnym stockiem (LMSA). Pełna procedura: `docs/WGRANIE.md` �
 * Na GSI **nie ma rollbacku** — stock firmware musi być pobrany wcześniej.
 * GSI z GMS są licencjonowane „wyłącznie do testów aplikacji” — dlatego budujemy
   na wariancie **AOSP bez GMS** i dokładamy microG.
+
+## 6. Skąd wziąć GSI bez GMS (Google wskazuje AOSP CI, nie swoją stronę)
+
+Strona *GSI releases* serwuje **tylko** warianty `gsi_gms_*` i pozwala ich użyć
+wyłącznie do testowania aplikacji. Wariant bez GMS jest w Continuous Integration:
+
+| Co | Gdzie |
+|---|---|
+| Dashboard gałęzi A13 (API 33) | <https://ci.android.com/builds/branches/aosp-android13-gsi/grid> |
+| Obraz systemu | `aosp_arm64-img-<build>.zip` (~800 MB) |
+| Zasoby wyglądu (tapety, dźwięki AOSP) | `aosp_arm64-apps-<build>.zip` (~33 MB) |
+| Katalog artefaktów builda | `https://ci.android.com/builds/submitted/<build>/aosp_arm64-userdebug/latest/` |
+
+Sprawdzone w praktyce: build `17127869` z 2026-12-04 ma w tym katalogu
+`aosp_arm64-img-17127869.zip` (804,5 MiB) i `aosp_arm64-apps-17127869.zip`
+(33,4 MiB) — ten sam numer w obu nazwach, więc baza i zasoby wyglądu pochodzą
+z jednego, spójnego builda.
+
+`kx` tłumaczy to na pełny URL sam:
+
+```bash
+python3 -m kx gsi --where 33                 # numer builda + gotowe polecenia
+python3 -m kx gsi ci:17127869 --require-sdk 33
+python3 -m kx build --gsi-url ci:17127869 --assets-from ci:17127869@assets
+```
+
+> Numer builda jest **przykładowy** — bierz najnowszy z dashboardu. `ci:<build>`
+> to skrót, nie gwarancja, że ten konkretny build nadal leży na serwerze.

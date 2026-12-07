@@ -45,12 +45,12 @@ python3 -m kx gsi --where 33
 #   -> ten sam build: aosp_arm64-apps-<build>.zip (tapety/dźwięki AOSP na --assets-from)
 
 # 1) baza: GSI Android 13 bez GMS (walidowane automatycznie)
-python3 -m kx gsi aosp-arm64-13.zip --require-sdk 33
+python3 -m kx gsi ci:<build> --require-sdk 33
 
 # 2) zasoby wyglądu: obraz AOSP 17 (może być ten sam ZIP, z którego bierzemy czcionki)
 python3 -m kx build \
-  --gsi aosp-arm64-13.zip \
-  --assets-from aosp-arm64-17.zip \
+  --gsi-url ci:<build> \
+  --assets-from ci:<build>@assets \
   --base-sdk 33 \
   --work work
 ```
