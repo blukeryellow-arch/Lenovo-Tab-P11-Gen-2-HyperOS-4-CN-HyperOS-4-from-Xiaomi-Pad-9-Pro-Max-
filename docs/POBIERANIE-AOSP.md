@@ -35,7 +35,7 @@ zapomnieć, bo linki do niego krążą po forach).
 
 **Dlaczego PIN, a nie „latest":** `kx` ma zaszyte konkretne tagi. Zmiana builda
 w trakcie = inna baza niż ta, którą już wgrałeś. Aktualizacja ma być świadomą
-decyzją, nie efektem „a może nowsze".
+decyzją, nie efektem „a może nowsze”.
 
 ```bash
 python3 -m kx gsi --sources 33          # co jest zapisane dla A13
@@ -79,15 +79,15 @@ ogólnym narzędziem — ma pokryć `system` z GSI i tyle.
 **Dowód, nie deklaracja:** test buduje prawdziwy ext4 przez `mke2fs`, wkłada
 5 MB plik, symlink i APK, a potem porównuje bajt w bajt. `debugfs` jest
 wywoływany tylko wtedy, gdy czysty Python odmówi (np. erofs — wtedy komunikat
-mówi wprost: „potrzebny mount albo dump.erofs").
+mówi wprost: „potrzebny mount albo dump.erofs”).
 
 > Erofs: obraz `system` na TB350FU jest erofs, ale **GSI, który wgrywamy**, jest
 > ext4 w każdym z powyższych źródeł. Erofs dotyczy partycji stockowej, nie bazy.
 
 ## 5. Czego NIE ma na tej liście i dlaczego
 
-* **PhoenixOS / Bliss / inne „AOSP-like"** — to nie AOSP, tylko forki z własnym
-  frameworkiem; nie pasują do kryterium „framework 100% AOSP".
+* **PhoenixOS / Bliss / inne „AOSP-like”** — to nie AOSP, tylko forki z własnym
+  frameworkiem; nie pasują do kryterium „framework 100% AOSP”.
 * **LineageOS GSI** — nie istnieje oficjalnie; buildy społeczności są
   niedeterministyczne i zwykle mają własne dodatki.
 * **`gsi_gms_*`** z każdego źródła — zawierają GMS, więc `require_sdk()` je
