@@ -159,7 +159,7 @@ def read_lshal_file(path: str | Path) -> list[Hal]:
 def read_ldconfig_vendor(path: str | Path) -> dict:
     """Parse the `[vendor]` section of ld.config.txt.
 
-    This is the check Google's GSI page prescribes:
+    Google's GSI page prescribes exactly this check:
 
         adb shell cat /system/etc/ld.config.version_identifier.txt | grep -A 20 "[vendor]"
 
@@ -185,8 +185,7 @@ def read_ldconfig_vendor(path: str | Path) -> dict:
     vndk_versions: set[str] = set()
     for line in section:
         key, _, value = line.partition("=")
-        key = key.strip()
-        value = value.strip()
+        key, value = key.strip(), value.strip()
         if key == "namespace.default.isolated":
             isolated = value == "true"
         elif key == "namespace.vndk.isolated":
@@ -338,7 +337,7 @@ def _missing_core_hals(hals: list[Hal]) -> list[str]:
 
 
 def official_flash_notes() -> list[str]:
-    """The two procedures Google documents for flashing a GSI."""
+    """The procedures Google documents for flashing a GSI."""
     return [
         "Google: fastboot reboot fastboot (fastbootd) → fastboot erase system → "
         "fastboot flash system <img> → fastboot -w → reboot",

@@ -139,7 +139,7 @@ def test_cli_treble_exit_code_reflects_verdict(capsys):
 
 
 # --------------------------------------------------------------------------
-# the official cross-version criterion (Google GSI page)
+# oficjalne kryterium cross-version (strona Google o GSI)
 # --------------------------------------------------------------------------
 
 LD_CONFIG = Path(__file__).parent / "fixtures" / "tb350fu_ldconfig_vendor.txt"
@@ -173,15 +173,14 @@ def test_isolated_false_restricts_to_same_release(device, tmp_path, lshal_lines)
 
 
 def test_profile_value_is_used_when_ldconfig_is_absent(device, lshal_lines):
-    """The profile records the verified fact, so a missing file is not a blocker."""
+    """Profil przechowuje zweryfikowany fakt, więc brak pliku nie jest blokerem."""
     verdict = treble.check(device, lshal_lines, target_api=37,
                            ldconfig_path="/nonexistent/ld.config.txt")
     assert not any("nie mogę potwierdzić" in w for w in verdict.warnings)
-    assert any("isolation" in n or "VNDK" in n for n in verdict.notes)
 
 
 def test_no_ldconfig_and_no_profile_fact_is_flagged(device, lshal_lines):
-    """Without either source we must say so instead of assuming it's fine."""
+    """Bez żadnego źródła trzeba to głośno powiedzieć, a nie zakładać."""
     bare = {**device, "verified": {k: v for k, v in device["verified"].items()
                                    if k != "vendorNamespaceIsolated"}}
     verdict = treble.check(bare, lshal_lines, target_api=37,

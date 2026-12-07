@@ -53,7 +53,7 @@ rollback i diagnostyka bootloopu: [`docs/WGRANIE.md`](docs/WGRANIE.md).
 ```bash
 pip install pytest                        # opcjonalnie, do testów
 python3 -m kx doctor                      # co jest w środowisku
-python3 -m pytest tests/ -q               # 112 testów (super, avb, axml, microG, pipeline)
+python3 -m pytest tests/ -q               # 105 testów (super, avb, axml, microG, pipeline)
 
 # potrzebny ZIP GSI Android 17 arm64 bez GMS (link w docs/MICROG.md)
 python3 -m kx gsi aosp-arm64-13.zip --require-sdk 33    # brama: API 33 + bez GMS
@@ -97,7 +97,7 @@ Wszystko w Pythonie, bez zależności — działa też w Termuxie na samym table
 ```
 kx/            biblioteki (lp, img, avb, props, axml, elf, vndk_lite, microg, debloat, pipeline)
 device/        profile urządzeń — wartości zmierzone, nie zgadywane
-tests/         112 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
+tests/         105 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
 docs/          DECYZJE.md, OFICJALNE-WYMAGANIA-GSI.md, BAZA-A13-WYGLAD-A17.md,
                WGRANIE.md (instrukcja), MICROG.md, TUNING.md
 .github/       CI: testy + budowa + artefakty
@@ -117,8 +117,8 @@ docs/          DECYZJE.md, OFICJALNE-WYMAGANIA-GSI.md, BAZA-A13-WYGLAD-A17.md,
 * ✅ **Cross-version potwierdzone oficjalnym kryterium Google:** Twój
   `ld.config.txt` ma w sekcji `[vendor]` `namespace.default.isolated = true`, co
   wg dokumentacji GSI oznacza „dowolną wersję GSI nowszą niż system na
-  urządzeniu”. Do tego kernel 5.10.209 ≥ 5.4, vendor API 31 ≥ 26, VNDK jako APEX
-  `v31`, wszystkie wymagane HAL-e obecne — `python3 -m kx treble`.
+  urządzeniu”. Dodatkowo kernel 5.10.209 ≥ 5.4, vendor API 31 ≥ 26, VNDK jako
+  APEX `v31`, wszystkie wymagane HAL-e — `python3 -m kx treble`.
 * ❓ **Niesprawdzone, dopóki nie wstanie na tablecie:** 120 Hz, dźwięk/Dolby,
   zachowanie BT przez AIDL shim, rysik, Widevine, kompletność microG.
 

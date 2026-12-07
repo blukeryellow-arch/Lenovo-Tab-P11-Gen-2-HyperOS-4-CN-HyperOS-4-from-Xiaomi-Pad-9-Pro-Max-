@@ -47,9 +47,9 @@ python3 -m kx avb vbmeta-FLAGS3/vbmeta.img
 ## 4. Wgranie systemu
 
 Procedura jest **zgodna z dokumentacją Google** (GSI) i z realiami dynamicznych
-partycji. Kolejność ma znaczenie: `erase` → `flash` → `-w` → reboot.
+partycji: `erase` → `flash` → `-w` → reboot.
 
-### 4.0. Sprawdź slot i rozmiar — zanim cokolwiek skasujesz
+### 4.0. Sprawdź slot — zanim cokolwiek skasujesz
 
 ```bash
 adb reboot fastboot                  # FastbootD, NIE bootloader
@@ -58,15 +58,15 @@ fastboot getvar all 2>&1 | grep -E "is-logical|partition-size:system|partition-s
 ```
 
 Wszystko poniżej pisz z sufiksem **aktywnego slotu** (`_a` u Ciebie). Nazwy bez
-sufiksu (`product`, `system_ext`) są na nowszych fastbootd **cicho ignorowane** —
+sufiksu (`product`, `system_ext`) są na nowszych fastbootd **cicho ignorowane**:
 dostajesz `OKAY`, a miejsce się nie zwalnia. To najczęstsza pułapka.
 
 ### 4a. Gdy obraz mieści się w obecnym `system_a` (3 437 420 544 B)
 
 ```bash
-fastboot erase system                # dokumentacja Google robi erase przed flash
+fastboot erase system
 fastboot flash system system.img
-fastboot -w                          # wyczyść dane: stary /data = bootloop
+fastboot -w                          # stary /data = bootloop, to nie jest opcjonalne
 fastboot reboot
 ```
 
@@ -76,28 +76,21 @@ To **oficjalny** przypadek z dokumentacji Google. Rozwiązanie: zwolnij miejsce,
 kasując `product` w aktywnym slocie (u Ciebie `product_a` = 2,48 GB).
 
 ```bash
-# 1) najpierw zobacz, co realnie istnieje (nazwy z sufiksem!)
-fastboot getvar all 2>&1 | grep "is-logical"
-
-# 2) skasuj product aktywnego slotu — to zwalnia ~2,48 GB w grupie main_a
-fastboot delete-logical-partition product_a
-
-# 3) teraz system urośnie do rozmiaru obrazu
+fastboot getvar all 2>&1 | grep "is-logical"     # nazwy z sufiksem!
+fastboot delete-logical-partition product_a      # zwalnia ~2,48 GB w grupie main_a
 fastboot erase system
 fastboot flash system system.img
 fastboot -w
 fastboot reboot
 ```
 
-> **Konsekwencja:** nie ma już partycji `product`. AOSP GSI nie potrzebuje jej
-> do działania, ale powrót do stocka wymaga jej odtworzenia — robi to flashtool
-> Lenovo / LMSA przy pełnym wgraniu firmware. **Dlatego stock firmware musi być
-> pobrany PRZED tym krokiem.**
+> **Konsekwencja:** partycji `product` już nie ma. AOSP GSI jej nie potrzebuje, ale
+> powrót do stocka wymaga jej odtworzenia — robi to flashtool Lenovo / LMSA przy
+> pełnym wgraniu firmware. **Dlatego stock firmware musi być pobrany PRZED tym krokiem.**
 
-### 4c. Alternatywa bez kasowania `product` — zmiana rozmiaru `system_a`
+### 4c. Alternatywa bez kasowania `product` — powiększenie `system_a`
 
-Jeśli w grupie `main_a` jest dość wolnego miejsca (u Ciebie 2,79 GB), można
-powiększyć sam `system`:
+W grupie `main_a` jest 2,79 GB wolnego, więc można powiększyć sam `system`:
 
 ```bash
 fastboot delete-logical-partition system_a
@@ -113,15 +106,8 @@ niż plik — reszta zostanie zerami.
 ### 4d. Slot B (eksperymenty bez ruszania slotu A)
 
 Slot B ma zajęte tylko ~139 MB `system_b`, więc jest tam dużo miejsca. Bezpieczna
-droga to **DSU** (DSU Sideloader + obraz systemu) — nie nadpisuje slotu A.
-`fastboot --set-active=b` bez działającego systemu na B = tablet bez bootu.
-
-### 4e. Po wgraniu — czego Google nie mówi, a jest ważne u Ciebie
-
-* `fastboot -w` jest **obowiązkowe** przy zmianie systemu (stare `/data` z
-  Androida 13 Lenovo potrafi zawiesić GSI na logo).
-* vbmeta z `flags=3` musi być wgrany **przed** pierwszym bootem nowego systemu.
-* Na GSI **nie ma rollbacku** — powrót to pełny stock przez LMSA (patrz §6).
+droga to **DSU** (DSU Sideloader + obraz systemu). `fastboot --set-active=b` bez
+działającego systemu na B = tablet bez bootu.
 
 ## 5. Pierwszy boot
 
