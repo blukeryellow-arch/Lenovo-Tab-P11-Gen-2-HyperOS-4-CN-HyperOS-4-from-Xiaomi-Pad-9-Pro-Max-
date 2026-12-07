@@ -85,8 +85,15 @@ fastboot reboot
 ```
 
 > **Konsekwencja:** partycji `product` już nie ma. AOSP GSI jej nie potrzebuje, ale
-> powrót do stocka wymaga jej odtworzenia — robi to flashtool Lenovo / LMSA przy
-> pełnym wgraniu firmware. **Dlatego stock firmware musi być pobrany PRZED tym krokiem.**
+> **razem z nią znikają aplikacje Lenovo z `product_a`** — w tym obsługa rysika
+> (Lenovo Pen / Precision Pen 2). Rysik zostanie wskaźnikiem bez przycisków
+> i bez przypisanych funkcji.
+> Powrót do stocka odtwarza partycję: flashtool Lenovo / LMSA przy pełnym wgraniu
+> firmware. **Dlatego stock firmware musi być pobrany PRZED tym krokiem.**
+
+> **Zanim użyjesz 4b:** jeśli Twój `system.img` jest nie większy niż `system_a`
+> (a tak jest przy domyślnym rozmiarze z profilu), wystarczy **4a**. 4b to
+> obejście tylko dla obrazu większego niż obecna partycja.
 
 ### 4c. Alternatywa bez kasowania `product` — powiększenie `system_a`
 
