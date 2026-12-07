@@ -41,3 +41,64 @@ adb shell mkswap /dev/block/zram0 && adb shell swapon /dev/block/zram0
 
 Sprawdź sam: `adb shell lpdump -s /dev/block/by-name/super | head -40`
 i porównaj z `python3 -m kx super super.img`.
+
+## Root
+
+Ten ROM **nie zawiera roota** — i nie da się go „dołożyć” do `system.img`, bo
+`system` jest tylko odczytywany (erofs, dm-verity wyłączone, ale nadal ro).
+Root robi się na **boot image**, którego `kx` nie buduje (jądro MediaTeka
+zostaje Lenovo).
+
+### Zanim wgrasz GSI — zrób kopię boot image
+
+```bash
+adb shell getprop ro.boot.slot_suffix       # _a u Ciebie; nie zakładaj na sztywno
+S=$(adb shell getprop ro.boot.slot_suffix | tr -d '\r')
+adb shell "su -c 'dd if=/dev/block/by-name/boot$S of=/sdcard/boot.img'"   # potrzebny root
+adb pull /sdcard/boot.img
+```
+
+Bez roota na stocku: wyciągnij `boot.img` z firmware'u Lenovo (LMSA) — to ta
+sama zawartość, tylko wygodniej. Ważne, żeby to był **ten sam build**
+(`S130714_250118_ROW`).
+
+Kopia jest potrzebna niezależnie: GSI podmienia tylko `system`, więc `boot`
+zostaje Lenovo — i to jego patchuje Magisk. Bez kopii nie masz czym wrócić,
+gdyby patch się nie udał.
+
+### Magisk (rekomendowane)
+
+1. Zainstaluj aplikację Magisk na tablecie.
+2. *Install → Select and Patch a File* → wskaż `boot_a.img` z kopii wyżej.
+3. Wyciągnij `magisk_patched-*.img` i wgraj:
+
+```bash
+adb reboot fastboot            # bootloader, nie fastbootd — boot to nie partycja logiczna
+fastboot flash boot magisk_patched-*.img
+fastboot reboot
+```
+
+Warunki, które muszą być spełnione (u Ciebie są):
+
+* `vbmeta` z `flags=3` — bez tego AVB zatrzyma obraz po patchu
+  (`docs/WGRANIE.md` §3),
+* patch robisz **dla tego samego firmware** (`S130714_250118_ROW`); boot z
+  innej wersji = brak bootu.
+
+> 🟡 **Wywnioskowane, do potwierdzenia na sprzęcie:** GSI nie dotyka `boot`,
+> więc Magisk patchuje ramdisk Lenovo i działa tak samo jak na stocku. To
+> standardowa ścieżka „Magisk na GSI”, ale nie testowałem jej na TB350FU.
+
+### KernelSU / APatch
+
+Wymagają **własnego jądra** (KernelSU: patch jądra albo moduł GKI). Dla MT6789
+nie ma publicznego źródła jądra od Lenovo, więc ta droga jest zamknięta bez
+reverse-engineeringu. Nie obiecuję jej w tym repo.
+
+### Co daje root, a czego nie naprawi
+
+| Działa | Nadal nie zadziała |
+|---|---|
+| zRAM (`docs/TUNING.md` wyżej), `sysctl`, I/O scheduler | Dolby / profile PQ MediaTeka (brak wywołań z GSI) |
+| moduły Magisk (LSPosed, ACC, Viper4Android) | Widevine L1 (zostaje L3) |
+| odblokowanie zapisu w `system` (overlayfs) — ryzykowne | signature spoofing dla microG (potrzebna łatka frameworka) |
