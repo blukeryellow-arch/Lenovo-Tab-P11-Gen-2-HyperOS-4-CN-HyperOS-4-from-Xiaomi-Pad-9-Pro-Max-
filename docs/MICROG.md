@@ -29,19 +29,26 @@ Pełny spoofing wymaga **łatki frameworka** (`frameworks/base` + `PackageManage
 lub `haystack`). W tym repo nie ma źródła, więc nie da się tego zrobić w tym
 pipeline. To jest świadoma granica, opisana też w `docs/DECYZJE.md`.
 
-## Skąd wziąć GSI Android 17 bez GMS
+## Skąd wziąć bazę (A13, bez GMS) i zasoby wyglądu (A17)
 
-Google publikuje dwa warianty GSI na każde wydanie Androida 17:
+Dwie różne rzeczy, dwa różne źródła:
 
-| wariant | plik | GMS |
+| Co | Skąd | Jak |
 |---|---|---|
-| czysty AOSP | `*_gsi_arm64-*` | **nie** ← tego używamy |
-| z GMS | `*_gsi_gms_arm64-*` | tak (niepotrzebne, i tak usuwamy) |
+| **baza** — GSI Android 13 (API 33) bez GMS | AOSP CI, gałąź `aosp-android13-gsi` | `aosp_arm64-img-<build>.zip` |
+| **zasoby wyglądu** — tapety/dźwięki AOSP | ten sam build CI | `aosp_arm64-apps-<build>.zip` |
+| czcionki / bootanimacja A17 | dowolny obraz AOSP 17 (ZIP `-img-` lub katalog) | `--assets-from` |
 
-Strona: `developer.android.com/about/versions/17/gsi-release-notes`
-Wybierz **arm64, wariant bez GMS**, stabilny build (API 37).
+Strona *GSI releases* Google serwuje **wyłącznie** warianty `gsi_gms_*`, objęte
+licencją „do testów aplikacji”. Dlatego baza idzie z CI:
 
-Wrzuć ZIP do `kx build --gsi plik.zip` albo podaj `--gsi-url` w CI.
+```bash
+python3 -m kx gsi --where 33        # numer builda + gotowe polecenia
+python3 -m kx build --gsi-url ci:<build> --assets-from ci:<build>@assets
+```
+
+`--assets-from` przyjmuje plik ZIP, katalog albo URL/`ci:` — jeśli brakuje
+miejsca, wystarczy sam artefakt `-apps-` (33 MB) zamiast całego obrazu.
 
 ## Wersje microG
 
