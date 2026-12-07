@@ -55,7 +55,7 @@ rollback i diagnostyka bootloopu: [`docs/WGRANIE.md`](docs/WGRANIE.md).
 ```bash
 pip install pytest                        # opcjonalnie, do testów
 python3 -m kx doctor                      # co jest w środowisku
-python3 -m pytest tests/ -q               # 137 testów (super, avb, axml, microG, pipeline, tape)
+python3 -m pytest tests/ -q               # 137 testów (super, avb, axml, microG, pipeline, theme, GSI)
 
 # skąd wziąć bazę: strona Google daje tylko GSI z GMS, wariant vanilla jest na CI
 python3 -m kx gsi --where 33              # -> ci.android.com, gałąź aosp-android13-gsi
