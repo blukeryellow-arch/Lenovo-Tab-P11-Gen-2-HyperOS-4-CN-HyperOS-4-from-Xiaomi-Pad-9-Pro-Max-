@@ -118,6 +118,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_gsi.add_argument("--require-sdk", type=int, help="kod wyjścia !=0, gdy API się nie zgadza")
     p_gsi.add_argument("--where", type=int, metavar="API",
                        help="nie sprawdzaj pliku, tylko pokaż skąd wziąć GSI bez GMS")
+    p_gsi.add_argument("--sources", type=int, metavar="API", nargs="?", const=0,
+                       help="lista zapisanych źródeł (AOSP CI + buildy społeczności)")
 
     # -- treble -----------------------------------------------------------
     p_tr = sub.add_parser("treble",
@@ -163,6 +165,9 @@ def _dispatch(args) -> int:
     command = args.command
 
     if command == "gsi":
+        if args.sources is not None:
+            print(gsi.sources_text(args.sources or None))
+            return 0
         if args.where:
             if args.where not in gsi.CI_BRANCHES:
                 util.warn(f"nie znam gałęzi CI dla API {args.where}; "

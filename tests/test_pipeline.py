@@ -5,12 +5,15 @@ identity/stripping, debloat rules, and library pruning bookkeeping.
 """
 
 import json
+import lzma
+import os
+import subprocess
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from kx import debloat, lp, pipeline, props, vndk_lite
+from kx import debloat, img, lp, pipeline, props, util, vndk_lite
 from tests import axmlfix
 
 
@@ -347,3 +350,118 @@ def test_asset_source_accepts_ci_assets(tmp_path, monkeypatch):
 def test_asset_source_passes_a_plain_path_through(tmp_path):
     plan = pipeline.Plan(work=tmp_path, theme_assets=tmp_path / "a17.zip")
     assert pipeline._asset_source(plan) == tmp_path / "a17.zip"
+
+
+# --------------------------------------------------------------------------
+# ext4 reader: the pipeline must not need mount, root or e2fsprogs
+# --------------------------------------------------------------------------
+
+def _ext4_image(tmp_path: Path, files: dict[str, bytes]) -> Path:
+    """Build a real ext4 image from a dict, or skip when mke2fs is absent."""
+    import shutil
+
+    mke2fs = shutil.which("mke2fs") or "/sbin/mke2fs"
+    if not Path(mke2fs).exists():
+        pytest.skip("brak mke2fs — test buduje prawdziwy ext4")
+    tree = tmp_path / "src"
+    for rel, body in files.items():
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+    image = tmp_path / "system.img"
+    subprocess.run([mke2fs, "-q", "-F", "-t", "ext4", "-b", "4096",
+                    "-O", "^metadata_csum,^64bit", "-d", str(tree),
+                    str(image), "8000"], check=True, capture_output=True)
+    return image
+
+
+def test_ext4_extract_needs_no_mount_and_no_debugfs(tmp_path):
+    """The whole point: CI runners and this sandbox are not root."""
+    files = {
+        "build.prop": b"ro.build.version.sdk=33\n",
+        "priv-app/Foo/Foo.apk": b"PK\x03\x04apk",
+        "frameworks/big.bin": bytes(range(256)) * 4000,
+    }
+    image = _ext4_image(tmp_path, files)
+    out = tmp_path / "out"
+    report: dict = {}
+    count = img.ext4_extract(image, out, report)
+    assert count == 3
+    assert not report.get("errors")
+    for rel, body in files.items():
+        assert (out / rel).read_bytes() == body
+
+
+def test_ext4_extract_keeps_symlinks_as_symlinks(tmp_path):
+    image = _ext4_image(tmp_path, {"build.prop": b"x=1\n"})
+    tree = tmp_path / "src2"
+    (tree / "etc").mkdir(parents=True)
+    (tree / "link").symlink_to("/system/etc")
+    image2 = tmp_path / "system2.img"
+    mke2fs = "/sbin/mke2fs"
+    if not Path(mke2fs).exists():
+        pytest.skip("brak mke2fs")
+    subprocess.run([mke2fs, "-q", "-F", "-t", "ext4", "-b", "4096",
+                    "-O", "^metadata_csum,^64bit", "-d", str(tree),
+                    str(image2), "8000"], check=True, capture_output=True)
+    out = tmp_path / "out2"
+    img.ext4_extract(image2, out, {})
+    assert (out / "link").is_symlink()
+    assert os.readlink(out / "link") == "/system/etc"
+
+
+def test_ext4_reader_rejects_a_non_ext4_file(tmp_path):
+    bogus = tmp_path / "system.img"
+    bogus.write_bytes(b"\x00" * 8192)
+    with pytest.raises(img.Ext4Error, match="nie jest ext4"):
+        img.ext4_extract(bogus, tmp_path / "out", {})
+
+
+def test_debugfs_extract_prefers_the_python_reader(tmp_path, monkeypatch):
+    files = {"build.prop": b"ro.build.version.sdk=33\n"}
+    image = _ext4_image(tmp_path, files)
+    called = {"debugfs": False}
+    monkeypatch.setattr(pipeline, "plan_debugfs_script",
+                        lambda *a, **k: called.__setitem__("debugfs", True))
+    pipeline._debugfs_extract(image, tmp_path / "tree")
+    assert called["debugfs"] is False
+    assert (tmp_path / "tree" / "build.prop").exists()
+
+
+def test_unpack_accepts_xz_and_detects_a_bare_system_image(tmp_path):
+    """Community GSIs are `system-*.img.xz`, not ZIPs (TrebleDroid, ponces)."""
+    files = {"build.prop": b"ro.build.version.sdk=33\nro.build.id=TQ3A\n"}
+    image = _ext4_image(tmp_path, files)
+    packed = tmp_path / "aosp-arm64-ab-vanilla-13.0.img.xz"
+    packed.write_bytes(lzma.compress(image.read_bytes()))
+
+    plan = pipeline.Plan(work=tmp_path / "work")
+    util.write_json(plan.report_path("fetch"),
+                    {"source": str(packed), "gsi": {"sdk": 33}})
+    report = pipeline.stage_unpack(plan)
+    assert Path(report["systemRaw"]).exists()
+    assert report["systemRawSize"] > 0
+
+
+def test_unpack_detects_a_super_image(tmp_path):
+    """A bare `super.img` must be unpacked by kx.lp, not mistaken for system."""
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    (parts / "system.img").write_bytes(b"\x00" * 4096)
+    (parts / "vendor.img").write_bytes(b"\x00" * 2048)
+    super_img = tmp_path / "super.img"
+    lp.build_super(super_img, [
+        lp.BuildPartition("system", parts / "system.img"),
+        lp.BuildPartition("vendor", parts / "vendor.img"),
+    ], total_size=8 << 20)
+    assert lp.looks_like_super(super_img)
+
+    plan = pipeline.Plan(work=tmp_path / "work2")
+    util.write_json(plan.report_path("fetch"), {"source": str(super_img)})
+    report = pipeline.stage_unpack(plan)
+    assert report["systemRawSize"] == 4096
+
+
+def test_looks_like_super_is_false_for_a_filesystem_image(tmp_path):
+    image = _ext4_image(tmp_path, {"build.prop": b"a=1\n"})
+    assert lp.looks_like_super(image) is False

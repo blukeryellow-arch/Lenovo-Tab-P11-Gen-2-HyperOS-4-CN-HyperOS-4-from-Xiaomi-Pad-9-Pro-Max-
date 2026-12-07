@@ -120,8 +120,8 @@ def stage_fetch(plan: Plan) -> dict:
         util.ok(f"używam lokalnego {local.name} ({util.human(local.stat().st_size)})")
         url = ""
     elif plan.gsi_url:
-        # `ci:<build>` / `ci:<build>@assets` -> prawdziwy URL z AOSP CI
-        plan.gsi_url = gsi.expand_ci(plan.gsi_url)
+        # `a13-ponces` / `ci:<build>` / `ci:<build>@assets` -> prawdziwy URL
+        plan.gsi_url = gsi.expand_ci(gsi.source_url(plan.gsi_url))
         local = plan.cache / Path(plan.gsi_url).name
         if local.exists():
             util.ok(f"już pobrane: {local.name}")
@@ -132,7 +132,7 @@ def stage_fetch(plan: Plan) -> dict:
     else:
         raise PipelineError("brak --gsi (plik zip) ani --gsi-url")
 
-    info = gsi.inspect(local)
+    info = gsi.inspect(local, workdir=plan.cache)
     util.log(gsi.summary_text(info))
     if not plan.allow_api_mismatch:
         gsi.require_sdk(info, plan.base_sdk)
@@ -188,6 +188,16 @@ def stage_unpack(plan: Plan) -> dict:
     extract_dir = util.ensure_dir(plan.work / "gsi")
     wanted = ("system.img", "super.img", "vbmeta.img", "system_ext.img",
               "product.img", "vbmeta_system.img")
+    # Community GSIs (TrebleDroid / ponces / phh) ship `system-*.img.xz`, not a
+    # ZIP: decompress once, then treat it as a bare image.
+    if img.compression_of(source):
+        util.step(f"  kompresja {source.suffix} -> rozpakowuję")
+        plain = source.name
+        for suffix in (".xz", ".gz", ".bz2", ".lzma"):
+            if plain.lower().endswith(suffix):
+                plain = plain[: -len(suffix)]
+                break
+        source = img.decompress(source, extract_dir / plain)
     if source.suffix.lower() == ".zip":
         import zipfile
         with zipfile.ZipFile(source) as zf:
@@ -202,6 +212,9 @@ def stage_unpack(plan: Plan) -> dict:
                     shutil.copyfileobj(src, out, 1 << 20)
         raw_candidates = [extract_dir / n for n in wanted if (extract_dir / n).exists()]
     else:
+        # A bare image (no ZIP): either a `super` image or a plain `system` one.
+        # Community GSIs hand us exactly this, and mislabelling a super as system
+        # would end in a tree full of nothing.
         raw_candidates = [source]
 
     report: dict = {"images": {}}
@@ -214,16 +227,26 @@ def stage_unpack(plan: Plan) -> dict:
                 report["images"][part.name] = {"path": str(part),
                                                "size": part.stat().st_size}
             system_img = extract_dir / "super_parts" / "system.img"
+        elif lp.looks_like_super(candidate):
+            util.step("obraz to super.img -> rozpakowuję partycje logiczne (kx.lp)")
+            parts = lp.unpack(candidate, extract_dir / "super_parts")
+            for part in parts:
+                report["images"][part.name] = {"path": str(part),
+                                               "size": part.stat().st_size}
+            system_img = extract_dir / "super_parts" / "system.img"
         else:
             report["images"][candidate.stem] = {"path": str(candidate),
                                                 "size": candidate.stat().st_size}
-            if candidate.name == "system.img":
+            if system_img is None:
+                # bare image without a telling name: it *is* the system image
                 system_img = candidate
 
     if system_img is None or not system_img.exists():
         raise PipelineError("w archiwum nie ma system.img ani super.img — to nie jest GSI")
 
     raw = extract_dir / "system.raw.img"
+    # Some builds ship a sparse image; `kx.img` converts it in-process, so the
+    # tree step always gets plain bytes.
     if img.is_sparse(system_img):
         util.step("  obraz sparse -> surowy (kx.img)")
         size = img.unsparse(system_img, raw)
@@ -259,7 +282,7 @@ def stage_tree(plan: Plan) -> dict:
         })
         return {"mode": "mount", "mountpoint": str(tree), "filesystem": mounted}
 
-    util.warn("brak możliwości mount (CI bez przywilejów) — używam debugfs")
+    util.log("brak mount (bez przywilejów) — wypakowuję bez montowania")
     fs_type = _debugfs_extract(raw, tree)
     counts = sum(len(files) for _, _, files in os.walk(tree))
     report = {"mode": "debugfs", "tree": str(tree), "source": str(raw),
@@ -286,12 +309,33 @@ def _try_mount(raw: Path, tree: Path) -> str | None:
 
 
 def _debugfs_extract(raw: Path, tree: Path) -> str:
-    tool = util.find_tool("debugfs")
-    if not tool:
-        raise util.ToolError("brak 'debugfs' (e2fsprogs) — nie mogę wypakować system.img")
+    """Extract a system image, preferring a dependency-free path.
+
+    Order matters: the pure-Python ext4 reader needs no e2fsprogs, no mount and
+    no root, so it is tried first. `debugfs` remains as a fallback for images
+    where the reader refuses (e.g. unusual feature flags).
+    """
     if tree.exists() and any(tree.iterdir()):
         util.ok("drzewo już wypakowane (cache)")
         return "ext4"
+    report: dict = {}
+    try:
+        count = img.ext4_extract(raw, tree, report)
+        if count > 0:
+            if report.get("errors"):
+                util.warn(f"{len(report['errors'])} wpisów pominiętych "
+                          f"(np. {report['errors'][0]})")
+            util.ok(f"ext4 czytany w Pythonie: {count:,} plików, bez mount i debugfs")
+            return "ext4"
+        util.warn("czysty Python nie znalazł plików (erofs?) — próbuję debugfs")
+    except img.Ext4Error as exc:
+        util.warn(f"parser ext4: {exc}")
+
+    tool = util.find_tool("debugfs")
+    if not tool:
+        raise util.ToolError(
+            "nie mogę wypakować system.img: to nie ext4 albo ext4 z nietypowymi "
+            "flagami, a 'debugfs' (e2fsprogs) nie jest zainstalowany")
     script = plan_debugfs_script(raw, tree)
     proc = subprocess.run([tool, "-f", str(script)], capture_output=True, text=True)
     if proc.returncode != 0 and "File exists" not in proc.stderr:

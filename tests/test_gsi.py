@@ -78,10 +78,22 @@ def test_require_sdk_rejects_gms_build(tmp_path):
         gsi.require_sdk(info, 33)
 
 
-def test_non_zip_is_rejected(tmp_path):
+def test_garbage_file_is_rejected(tmp_path):
+    """Nie-ZIP nie znaczy już "odrzuć": społecznościowe GSI to `.img.xz`.
+    Plik, który nie jest ani ZIP-em, ani ext4, musi dać zrozumiały komunikat."""
     path = tmp_path / "system.img"
     path.write_bytes(b"\x00" * 100)
-    with pytest.raises(gsi.GsiError, match="nie jest ZIP"):
+    with pytest.raises(gsi.GsiError, match="za krótki|nie jest ext4"):
+        gsi.inspect(path)
+
+
+def test_erofs_image_is_named_instead_of_blamed_on_the_format(tmp_path):
+    """Erofs da się czytać tylko przez mount/dump.erofs — powiedz to wprost."""
+    path = tmp_path / "system.img"
+    header = bytearray(2048)
+    header[1024:1028] = b"\xe2\xe1\xf5\xe0"           # erofs superblock magic
+    path.write_bytes(bytes(header) + b"\x00" * 8192)
+    with pytest.raises(gsi.GsiError, match="erofs"):
         gsi.inspect(path)
 
 
@@ -212,3 +224,43 @@ def test_inspect_accepts_a_ci_shortcut(tmp_path, monkeypatch):
     spec = gsi.materialize("ci:17127869", tmp_path / "cache")
     info = gsi.inspect(spec)
     assert info.sdk == 33
+
+
+# --------------------------------------------------------------------------
+# drugie źródło: buildy społeczności (poza stroną Google, na GitHubie)
+# --------------------------------------------------------------------------
+
+def test_pinned_a13_source_is_a_real_android_13_build():
+    spec = gsi.PINNED_SOURCES["a13-ponces"]
+    assert spec["api"] == 33 and spec["release"] == "13"
+    assert "vanilla" in spec["asset"]           # wariant bez GMS
+    assert spec["asset"].endswith(".img.xz")    # nie ZIP — dlatego .xz musi działać
+    assert spec["url"].startswith("https://github.com/")
+
+
+def test_sources_are_filterable_by_api():
+    assert [s["api"] for s in gsi.sources(33)] == [33]
+    assert gsi.sources(99) == []
+    assert "brak zapisanych" in gsi.sources_text(99)
+
+
+def test_sources_text_names_asset_and_size():
+    text = gsi.sources_text(33)
+    assert "aosp-arm64-ab-vanilla-13.0-20230919.img.xz" in text
+    assert "611.9" in text
+    assert "bez GMS" in text
+
+
+def test_source_name_resolves_to_url_and_plain_urls_pass_through():
+    assert gsi.source_url("a13-ponces") == gsi.PINNED_SOURCES["a13-ponces"]["url"]
+    url = "https://example.com/a.zip"
+    assert gsi.source_url(url) == url
+    assert gsi.source_url("") == ""
+
+
+def test_cli_sources_lists_without_a_zip(capsys):
+    from kx import cli
+
+    assert cli.main(["gsi", "--sources", "33"]) == 0
+    out = capsys.readouterr().out
+    assert "a13-ponces" in out and "bez GMS" in out

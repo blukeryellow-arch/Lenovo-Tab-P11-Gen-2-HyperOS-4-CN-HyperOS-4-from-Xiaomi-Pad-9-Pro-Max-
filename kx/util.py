@@ -102,8 +102,21 @@ def sha256_file(path: str | os.PathLike, chunk: int = CHUNK) -> str:
     return h.hexdigest()
 
 
+# Android tools live in /sbin or /usr/sbin on some images (Termux, minimal
+# containers, this sandbox). PATH often lacks those, so look explicitly.
+_SBIN_DIRS = ("/sbin", "/usr/sbin", "/usr/local/sbin",
+              "/system/bin", "/system/xbin", "/vendor/bin")
+
+
 def find_tool(name: str) -> str | None:
-    return shutil.which(name)
+    found = shutil.which(name)
+    if found:
+        return found
+    for directory in _SBIN_DIRS:
+        candidate = Path(directory) / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
 
 
 def require_tool(name: str, hint: str = "") -> str:

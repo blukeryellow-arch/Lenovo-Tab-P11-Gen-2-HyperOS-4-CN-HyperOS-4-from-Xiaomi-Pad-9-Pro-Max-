@@ -21,6 +21,8 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import img
+
 PROP_CANDIDATES = (
     "system/build.prop", "system/system/build.prop", "build.prop",
     "system/system_ext/build.prop", "system_ext/build.prop",
@@ -107,14 +109,33 @@ def read_props_from_zip(zf: zipfile.ZipFile) -> tuple[dict, str | None]:
     return {}, None
 
 
-def inspect(path: str | Path) -> GsiInfo:
+def inspect(path: str | Path, workdir: str | Path | None = None) -> GsiInfo:
+    """Inspect a GSI in whatever form it was downloaded.
+
+    Three shapes occur in the wild and all three must work:
+
+      * Google CI: a ZIP whose `system.img` contains `build.prop` (handled below)
+      * community builds: `system-*.img.xz`, i.e. LZMA around a raw ext4 image
+      * anything already unpacked: a plain `system.img`
+
+    The compressed case needs a decompression pass, so `workdir` says where to
+    put the result (~700 MB in, several GB out — never kept in memory).
+    """
     path = Path(path)
     info = GsiInfo(path=str(path))
     if not path.exists():
         raise GsiError(f"{path}: nie ma takiego pliku (pobrać: `kx gsi --where 33`)")
+    if img.compression_of(path):
+        cache = Path(workdir or path.parent)
+        plain = path.name
+        for suffix in (".xz", ".gz", ".bz2", ".lzma"):
+            if plain.lower().endswith(suffix):
+                plain = plain[: -len(suffix)]
+                break
+        image = img.decompress(path, cache / plain)
+        return inspect_raw_image(image, info)
     if not zipfile.is_zipfile(path):
-        raise GsiError(f"{path.name}: to nie jest ZIP — podaj archiwum GSI "
-                       "(np. aosp-arm64-exp-*.zip), nie rozpakowany obraz")
+        return inspect_raw_image(path, info)
     with zipfile.ZipFile(path) as zf:
         props, where = read_props_from_zip(zf)
         info.interesting["propsFile"] = where
@@ -176,6 +197,86 @@ def summary_text(info: GsiInfo) -> str:
     lines.append(f"  bootanimacja w obrazie: {'tak' if info.has_a17_bootanimation else 'nie'}")
     lines.append(f"  czcionka: {info.font or 'brak/nieznana'}")
     return "\n".join(lines)
+
+
+def inspect_raw_image(path: str | Path, info: GsiInfo | None = None) -> GsiInfo:
+    """Read API level and GMS markers out of a plain (already unpacked) image.
+
+    The community builds ship ext4, so `kx.img._Ext4` can walk them without
+    mount. Erofs would need `mount` or `dump.erofs`; instead of failing silently
+    the caller gets a clear message naming the missing tool.
+    """
+    path = Path(path)
+    info = info or GsiInfo(path=str(path))
+    if info.path != str(path):
+        info.path = str(path)
+    try:
+        with img._Ext4(path) as fs:
+            entries = fs.walk()
+            paths = [rel for rel, _inode in entries]
+            by_path = {rel: inode for rel, inode in entries}
+            props_rel = next((rel for rel in ("build.prop", "system/build.prop")
+                              if rel in by_path), None)
+            if props_rel is None:
+                props_rel = next((rel for rel in paths if rel.endswith("build.prop")),
+                                 None)
+            if props_rel is None:
+                raise GsiError(f"{path.name}: w obrazie nie ma build.prop")
+            props = _parse_props(fs.read_file(by_path[props_rel]).decode("utf-8", "replace"))
+            # GMS / wygląd: te same kryteria, których używa ścieżka ZIP-owa
+            markers = []
+            if any("PrebuiltGmsCore" in rel for rel in paths):
+                markers.append("PrebuiltGmsCore")
+            if any(rel.endswith("priv-app/GmsCore/GmsCore.apk") for rel in paths):
+                markers.append("GmsCore")
+            if any(rel.endswith("priv-app/Phonesky/Phonesky.apk") for rel in paths):
+                markers.append("Phonesky.apk (Play Store)")
+            if any(rel.startswith("system/etc/sysconfig/gms") or "/sysconfig/gms" in rel
+                   for rel in paths):
+                markers.append("sysconfig/gms")
+            info.has_gms = bool(markers)
+            info.gms_markers = markers
+            info.has_a17_bootanimation = "media/bootanimation.zip" in paths
+            info.font = next((Path(rel).name for rel in paths
+                              if Path(rel).name in ("RobotoFlex-Regular.ttf",
+                                                   "Roboto-Regular.ttf")
+                              and Path(rel).parent.name == "fonts"), None)
+    except img.Ext4Error as exc:
+        if "erofs" in str(exc).lower() or "nie jest ext4" in str(exc):
+            raise GsiError(
+                f"{path.name}: obraz nie jest ext4 (prawdopodobnie erofs). "
+                "Pipeline czyta ext4 bez montowania; dla erofs potrzebny mount "
+                "albo 'dump.erofs' (erofs-utils).") from exc
+        raise GsiError(f"{path.name}: {exc}") from exc
+    return _fill_from_props(info, props, props_rel)
+
+
+def _parse_props(text: str) -> dict:
+    props = {}
+    for line in text.splitlines():
+        m = _ASSIGN.match(line.strip())
+        if m and not line.strip().startswith("#"):
+            props[m.group(1)] = m.group(2)
+    return props
+
+
+def _fill_from_props(info: "GsiInfo", props: dict, where: str,
+                     extra: dict | None = None) -> "GsiInfo":
+    info.interesting["propsFile"] = where
+    if not props:
+        raise GsiError(f"{info.path}: nie znalazłem build.prop — to nie wygląda na GSI")
+    sdk = props.get("ro.build.version.sdk") or props.get("ro.system.build.version.sdk")
+    info.sdk = int(sdk) if sdk and sdk.isdigit() else None
+    info.release = props.get("ro.build.version.release")
+    info.build_id = props.get("ro.build.id")
+    info.fingerprint = props.get("ro.build.fingerprint")
+    info.security_patch = props.get("ro.build.version.security_patch")
+    info.interesting["buildType"] = props.get("ro.build.type")
+    info.interesting["product"] = (props.get("ro.product.device")
+                                   or props.get("ro.product.name"))
+    if extra:
+        info.interesting.update(extra)
+    return info
 
 
 # --------------------------------------------------------------------------
@@ -267,7 +368,7 @@ def materialize(spec: str, cache: str | Path) -> Path:
     operation (`kx gsi ci:17127869 --require-sdk 33`) and not something the user
     has to do by hand in a browser.
     """
-    text = str(spec).strip()
+    text = source_url(str(spec).strip())
     if not text.startswith(("http://", "https://", "ci:")):
         return Path(text)
     url = expand_ci(text)
@@ -287,3 +388,89 @@ def materialize(spec: str, cache: str | Path) -> Path:
             fh.write(block)
     tmp.replace(dest)
     return dest
+
+
+# --------------------------------------------------------------------------
+# second source: community builds of Android 13 AOSP, on GitHub releases
+# --------------------------------------------------------------------------
+#
+# Verified from the release API on 2026-12-07: these tags and asset names exist,
+# with the sizes given. `TrebleDroid` repackages AOSP and adds device-specific
+# fixes; `ponces/treble_aosp` builds it per Android release. Neither ships GMS
+# in the "-vanilla-" variant.
+#
+# Why they matter: they are *outside* Google's licence-gated download page and
+# outside dl.google.com, so they work in environments where Google's host is not
+# reachable. The PIN below is deliberate — a floating "latest" would silently
+# change the base of an already-flashed ROM.
+PINNED_SOURCES = {
+    "a13-ponces": {
+        "api": 33,
+        "release": "13",
+        "kind": "community",
+        "variant": "vanilla (bez GMS)",
+        "repo": "ponces/treble_aosp",
+        "tag": "v2023.09.19",
+        "asset": "aosp-arm64-ab-vanilla-13.0-20230919.img.xz",
+        "sizeMiB": 611.9,
+        "url": ("https://github.com/ponces/treble_aosp/releases/download/"
+                "v2023.09.19/aosp-arm64-ab-vanilla-13.0-20230919.img.xz"),
+        "upstream": "AOSP android-13.0.0_r82 + poprawki TrebleDroid",
+    },
+    "a14-ponces": {
+        "api": 34,
+        "release": "14",
+        "kind": "community",
+        "variant": "vanilla (bez GMS)",
+        "repo": "ponces/treble_aosp",
+        "tag": "v2024.08.16",
+        "asset": "aosp-arm64-ab-vanilla-14.0-20240816.img.xz",
+        "sizeMiB": 789.9,
+        "url": ("https://github.com/ponces/treble_aosp/releases/download/"
+                "v2024.08.16/aosp-arm64-ab-vanilla-14.0-20240816.img.xz"),
+        "upstream": "AOSP android-14 + poprawki TrebleDroid",
+    },
+    "a16-trebledroid": {
+        "api": 36,
+        "release": "16",
+        "kind": "community",
+        "variant": "vanilla (bez GMS)",
+        "repo": "TrebleDroid/treble_experimentations",
+        "tag": "ci-20250617",
+        "asset": "system-td-arm64-vanilla.img.xz",
+        "sizeMiB": 738.5,
+        "url": ("https://github.com/TrebleDroid/treble_experimentations/releases/"
+                "download/ci-20250617/system-td-arm64-vanilla.img.xz"),
+        "upstream": "TrebleDroid CI 2025-06-17",
+    },
+}
+
+
+def sources(api: int | None = None) -> list[dict]:
+    """All known GSI sources, the pinned community ones first for their API."""
+    found = [dict(spec, name=name) for name, spec in PINNED_SOURCES.items()]
+    if api is not None:
+        found = [item for item in found if item["api"] == api]
+    return sorted(found, key=lambda item: (item["api"], item["name"]))
+
+
+def sources_text(api: int | None = None) -> str:
+    items = sources(api)
+    if not items:
+        return f"brak zapisanych źródeł dla API {api}"
+    lines = []
+    for item in items:
+        lines.append(f"{item['name']}  — API {item['api']} (Android {item['release']}), "
+                     f"{item['variant']}")
+        lines.append(f"  {item['upstream']}")
+        lines.append(f"  {item['asset']}  ({item['sizeMiB']} MiB)")
+        lines.append(f"  {item['url']}")
+    return "\n".join(lines)
+
+
+def source_url(name_or_url: str) -> str:
+    """`--gsi-url a13-ponces` -> the pinned release URL (plain URLs pass through)."""
+    spec = (name_or_url or "").strip()
+    if spec in PINNED_SOURCES:
+        return PINNED_SOURCES[spec]["url"]
+    return spec

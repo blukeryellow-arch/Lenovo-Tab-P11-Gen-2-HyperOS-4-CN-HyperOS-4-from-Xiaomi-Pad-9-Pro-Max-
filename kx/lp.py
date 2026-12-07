@@ -30,6 +30,16 @@ from . import util
 
 GEOMETRY_MAGIC = 0x616C4467
 HEADER_MAGIC = 0x414C5030
+
+
+def looks_like_super(path: str | os.PathLike) -> bool:
+    """Is this file a liblp `super` image? Cheap check for auto-detection."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4)
+    except OSError:
+        return False
+    return len(head) == 4 and struct.unpack("<I", head)[0] == GEOMETRY_MAGIC
 MAJOR_VERSION = 10
 MINOR_VERSION_MIN = 0
 MINOR_VERSION_MAX = 2
