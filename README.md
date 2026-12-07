@@ -27,6 +27,10 @@ Numerki zostają **prawdziwe**: `ro.build.version.sdk=33`. Podmiana na 37 na baz
 A13 to gwarantowany `NoSuchMethodError` w `system_server`. Wygląd bierzemy z plików,
 nie z nagłówków — patrz [`docs/BAZA-A13-WYGLAD-A17.md`](docs/BAZA-A13-WYGLAD-A17.md).
 
+**Root:** nie jest częścią obrazu (system jest tylko do odczytu). Magisk patchuje
+**boot image**, którego `kx` nie buduje — instrukcja, warunki i ograniczenia:
+[`docs/TUNING.md`](docs/TUNING.md#root).
+
 ## Instalacja w skrócie
 
 ```bash
@@ -104,6 +108,7 @@ Wszystko w Pythonie, bez zależności — działa też w Termuxie na samym table
 | `kx debloat TREE` | co zostanie usunięte (GMS/telemetria) |
 | `kx libs TREE` | graf zależności `.so`: braki = bootloop, sieroty = miejsce |
 | `kx verify work/out` | kontrola artefaktów i sum |
+| `kx treble --target-api 37` | hipotetyczne podniesienie bazy: co by zabolało (hal-e, VNDK) |
 
 ## Struktura
 
@@ -112,7 +117,7 @@ kx/            biblioteki (lp, img, avb, props, axml, elf, vndk_lite, microg, de
 device/        profile urządzeń — wartości zmierzone, nie zgadywane
 tests/         137 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
 docs/          DECYZJE.md, OFICJALNE-WYMAGANIA-GSI.md, BAZA-A13-WYGLAD-A17.md,
-               WGRANIE.md (instrukcja), MICROG.md, TUNING.md
+               WGRANIE.md (instrukcja), MICROG.md, TUNING.md (w tym root)
 .github/       CI: testy + budowa + artefakty
 ```
 
