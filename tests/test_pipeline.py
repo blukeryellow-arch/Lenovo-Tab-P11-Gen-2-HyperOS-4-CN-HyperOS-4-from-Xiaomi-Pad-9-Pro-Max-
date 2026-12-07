@@ -1,0 +1,245 @@
+"""Pipeline tests that do not need a real 3 GB GSI.
+
+Covered: device profile truthfulness, the super budget preflight, build.prop
+identity/stripping, debloat rules, and library pruning bookkeeping.
+"""
+
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from kx import debloat, lp, pipeline, props, vndk_lite
+from tests import axmlfix
+
+
+def apk(path: Path, package: str, perms=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = axmlfix.manifest(package=package, min_sdk=33, permissions=perms or [])
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("AndroidManifest.xml", raw)
+    return path
+
+
+# --------------------------------------------------------------------------
+# device profile
+# --------------------------------------------------------------------------
+
+def test_device_profile_matches_bugreport_values():
+    device = pipeline.load_device("tb350fu")
+    assert device["codename"] == "TB350FU"
+    assert device["verified"]["sdk"] == 33
+    assert device["verified"]["vendorSdk"] == 31
+    assert device["verified"]["filesystem"] == "erofs"
+    assert device["verified"]["dynamicPartitions"] is True
+    assert device["partitions"]["super"]["sizeBytes"] == 9663676416
+    # 6713712 sectors * 512
+    assert device["partitions"]["system"]["sizeBytes"] == 6713712 * 512
+    assert device["partitions"]["system"]["sizeBytes"] == 3437420544
+
+
+def test_profile_declares_slot_b_is_not_empty():
+    device = pipeline.load_device("tb350fu")
+    assert device["partitions"]["system_b"]["sizeBytes"] > 0
+
+
+def test_system_size_default_matches_profile(tmp_path):
+    device = pipeline.load_device("tb350fu")
+    plan = pipeline.Plan(work=tmp_path)
+    assert plan.system_size == device["partitions"]["system"]["sizeBytes"]
+
+
+def test_same_size_image_fits_in_place(tmp_path):
+    """An image no larger than the current system_a needs no resize at all."""
+    device = pipeline.load_device("tb350fu")
+    plan = pipeline.Plan(work=tmp_path,
+                         system_size=device["partitions"]["system"]["sizeBytes"])
+    assert pipeline.check_super_budget(plan, device) == "fit"
+
+
+def test_larger_image_needs_resize_but_is_possible(tmp_path, capsys):
+    """+1 GiB still fits: group main_a has ~2.6 GiB free, but needs a resize."""
+    device = pipeline.load_device("tb350fu")
+    bigger = device["partitions"]["system"]["sizeBytes"] + (1 << 30)
+    plan = pipeline.Plan(work=tmp_path, system_size=bigger)
+    assert pipeline.check_super_budget(plan, device) == "resize"
+    assert "delete/create-logical-partition" in capsys.readouterr().err
+
+
+def test_image_beyond_group_is_refused(tmp_path):
+    device = pipeline.load_device("tb350fu")
+    plan = pipeline.Plan(work=tmp_path, system_size=12 << 30)
+    with pytest.raises(pipeline.PipelineError, match="NIE zmieści"):
+        pipeline.check_super_budget(plan, device)
+
+
+# --------------------------------------------------------------------------
+# build.prop identity
+# --------------------------------------------------------------------------
+
+SAMPLE_PROP = """\
+ro.build.version.sdk=37
+ro.build.version.release=17
+ro.build.version.security_patch=2026-11-05
+ro.build.fingerprint=google/GSI/aosp_arm64:17/CP2A.1/1:userdebug/test-keys
+ro.com.google.clientidbase=android-google
+ro.com.google.gmsversion=17_202611
+ro.product.name=aosp_arm64
+"""
+
+
+def test_identity_props_are_added(tmp_path):
+    path = tmp_path / "build.prop"
+    path.write_text(SAMPLE_PROP)
+    prop = props.PropFile.load(path)
+    props.apply_identity(prop, "1.0")
+    prop.save()
+    back = props.PropFile.load(path)
+    assert back.get("ro.mysticalos.edition") == "aosp17-microg"
+    assert back.get("persist.sys.microg.enabled") == "true"
+    assert back.get("ro.mysticalos.version") == "1.0"
+
+
+def test_gms_props_are_stripped(tmp_path):
+    path = tmp_path / "build.prop"
+    path.write_text(SAMPLE_PROP)
+    prop = props.PropFile.load(path)
+    props.strip_gms_props(prop)
+    prop.save()
+    text = path.read_text()
+    assert "ro.com.google.clientidbase" not in text
+    assert "ro.com.google.gmsversion" not in text
+
+
+def test_sdk_and_release_are_never_rewritten(tmp_path):
+    """A refused temptation: faking the SDK level breaks every app's targeting."""
+    path = tmp_path / "build.prop"
+    path.write_text(SAMPLE_PROP)
+    prop = props.PropFile.load(path)
+    props.apply_identity(prop, "1.0")
+    prop.save()
+    back = props.PropFile.load(path)
+    assert back.get("ro.build.version.sdk") == "37"
+    assert back.get("ro.build.version.release") == "17"
+
+
+def test_validation_catches_bad_sdk(tmp_path):
+    path = tmp_path / "build.prop"
+    path.write_text("ro.build.version.sdk=thirty-seven\n")
+    problems = props.validate_build_prop(props.PropFile.load(path))
+    assert any("nie jest liczbą" in p for p in problems)
+
+
+def test_validation_catches_system_vendor_sdk_mismatch(tmp_path):
+    path = tmp_path / "build.prop"
+    path.write_text("ro.build.version.sdk=37\nro.system.build.version.sdk=33\n")
+    problems = props.validate_build_prop(props.PropFile.load(path))
+    assert any("ro.system.build.version.sdk" in p for p in problems)
+
+
+def test_set_is_idempotent(tmp_path):
+    path = tmp_path / "build.prop"
+    path.write_text(SAMPLE_PROP)
+    prop = props.PropFile.load(path)
+    prop.set("ro.test.key", "v")
+    prop.set("ro.test.key", "v")
+    assert len([c for c in prop.changes if c.key == "ro.test.key"]) == 1
+
+
+# --------------------------------------------------------------------------
+# debloat
+# --------------------------------------------------------------------------
+
+def test_debloat_removes_gms_and_keeps_critical_apps(tmp_path):
+    root = tmp_path / "system"
+    apk(root / "priv-app/GmsCore/GmsCore.apk", "com.google.android.gms")
+    apk(root / "priv-app/Phonesky/Phonesky.apk", "com.android.vending")
+    apk(root / "app/Gmail/Gmail.apk", "com.google.android.gm")
+    apk(root / "priv-app/SystemUI/SystemUI.apk", "com.android.systemui")
+    apk(root / "priv-app/Settings/Settings.apk", "com.android.settings")
+    apk(root / "app/WebView/WebView.apk", "com.google.android.webview")
+    apk(root / "app/Velvet/Velvet.apk", "com.google.android.googlequicksearchbox")
+
+    findings = debloat.scan(root)
+    names = {f.package for f in findings}
+    assert "com.google.android.gms" in names
+    assert "com.android.vending" in names
+    assert "com.google.android.gm" in names
+    assert "com.android.systemui" not in names
+    assert "com.android.settings" not in names
+    assert "com.google.android.webview" not in names  # kept on purpose
+
+
+def test_debloat_apply_moves_to_removed_dir(tmp_path):
+    root = tmp_path / "system"
+    apk(root / "priv-app/GmsCore/GmsCore.apk", "com.google.android.gms")
+    report = debloat.run(root, keep_copy=True)
+    assert report.freed_bytes > 0
+    assert not (root / "priv-app/GmsCore").exists()
+    assert (root / ".removed/GmsCore").exists()
+
+
+def test_debloat_never_touches_protected_packages(tmp_path):
+    root = tmp_path / "system"
+    for name in ("com.android.systemui", "com.android.phone", "com.android.settings"):
+        apk(root / f"priv-app/{name}/{name}.apk", name)
+    assert debloat.scan(root) == []
+
+
+# --------------------------------------------------------------------------
+# library pruning bookkeeping (no real ELF needed for the index logic)
+# --------------------------------------------------------------------------
+
+def test_library_index_and_orphans(tmp_path):
+    root = tmp_path / "system"
+    (root / "lib64").mkdir(parents=True)
+    (root / "lib64/libc.so").write_bytes(b"\x7fELF" + b"\x00" * 60)
+    (root / "lib64/libunused.so").write_bytes(b"\x7fELF" + b"\x00" * 60)
+    report = vndk_lite.scan({"system": root})
+    orphans = {o.name for o in report.orphans}
+    assert "libunused.so" in orphans
+    assert "libc.so" not in orphans      # always-keep list
+    assert report.freed_bytes > 0
+
+
+def test_prune_deletes_orphans(tmp_path):
+    root = tmp_path / "system"
+    (root / "lib64").mkdir(parents=True)
+    (root / "lib64/libunused.so").write_bytes(b"\x7fELF" + b"\x00" * 60)
+    vndk_lite.scan({"system": root}, prune=True)
+    assert not (root / "lib64/libunused.so").exists()
+
+
+def test_hardware_hal_dirs_are_protected(tmp_path):
+    root = tmp_path / "system"
+    (root / "lib64/hw").mkdir(parents=True)
+    (root / "lib64/hw/android.hardware.sensors@2.0.so").write_bytes(b"\x7fELF" + b"\x00" * 60)
+    report = vndk_lite.scan({"system": root})
+    assert report.orphans == []
+
+
+# --------------------------------------------------------------------------
+# entry point
+# --------------------------------------------------------------------------
+
+def test_cli_doctor_runs(capsys):
+    from kx import cli
+    assert cli.main(["-q", "doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "wbudowane" in out
+
+
+def test_cli_rejects_unknown_stage(tmp_path):
+    from kx import cli
+    code = cli.main(["build", "--work", str(tmp_path), "--stages", "nonsense"])
+    assert code == 1
+
+
+def test_cli_avb_on_real_header(tmp_path, capsys):
+    from kx import avb, cli
+    from tests.test_avb import lenovo_stock_flags0
+    src = tmp_path / "vbmeta.img"
+    src.write_bytes(lenovo_stock_flags0())
+    assert cli.main(["avb", str(src), "--patch", str(tmp_path / "out.img")]) == 0
+    assert avb.read(tmp_path / "out.img").flags == 3

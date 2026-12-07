@@ -1,0 +1,136 @@
+name: AOSP 17 + microG (TB350FU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      gsi_url:
+        description: "URL ZIP GSI Android 17 arm64 (bez GMS)"
+        required: true
+        default: ""
+      system_size:
+        description: "Rozmiar partycji system (bajty) — domyślnie z profilu device/tb350fu.json"
+        required: false
+        default: ""
+      skip_debloat:
+        description: "Nie usuwaj GMS"
+        type: boolean
+        default: false
+  push:
+    paths:
+      - "kx/**"
+      - "device/**"
+      - "tests/**"
+      - ".github/workflows/build-aosp17-microg.yml"
+  pull_request:
+    paths:
+      - "kx/**"
+      - "device/**"
+      - "tests/**"
+
+jobs:
+  test:
+    name: Testy (bez sieci)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Zależności testowe
+        run: pip install pytest
+      - name: pytest
+        run: python -m pytest tests/ -q
+
+  build:
+    name: Budowa obrazu
+    needs: test
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Ubuntu runner ma realne uprawnienia: mount loop działa, więc drzewo
+      # systemu montujemy zamiast wypakowywać debugfs-em (5-10x szybciej).
+      - name: Narzędzia
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq erofs-utils e2fsprogs android-sdk-libsparse-utils
+          python -m pip install --quiet pytest
+          python -m kx doctor
+
+      - name: Sprawdź profil urządzenia
+        run: |
+          python - <<'PY'
+          import json
+          d = json.load(open("device/tb350fu.json"))
+          p = d["partitions"]
+          print("system :", p["system"]["sizeBytes"], "B")
+          print("super  :", p["super"]["sizeBytes"], "B")
+          print("grupa  :", p["super"]["groupMaxBytes"], "B")
+          print("fs     :", d["verified"]["filesystem"])
+          assert p["system"]["sizeBytes"] == p["system"]["sectors"] * 512
+          assert d["verified"]["filesystem"] == "erofs"
+          PY
+
+      - name: Budowa (8 etapów)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ARGS=(build --work work --gsi-url "${{ inputs.gsi_url }}")
+          if [ -n "${{ inputs.system_size }}" ]; then
+            ARGS+=(--system-size "${{ inputs.system_size }}")
+          fi
+          if [ "${{ inputs.skip_debloat }}" = "true" ]; then
+            ARGS+=(--skip-debloat)
+          fi
+          python -m kx "${ARGS[@]}"
+
+      - name: Weryfikacja artefaktów
+        run: python -m kx verify work/out || true
+
+      - name: Podsumowanie
+        if: always()
+        run: |
+          echo "## Wynik budowy" >> $GITHUB_STEP_SUMMARY
+          python - <<'PY' >> $GITHUB_STEP_SUMMARY || true
+          import json, pathlib
+          s = json.load(open("work/build-summary.json"))
+          print(f"- etapy: {', '.join(s['stages'])}")
+          print(f"- budżet super: `{s.get('budget')}`")
+          print(f"- czas: {s['durationSeconds']} s")
+          m = json.load(open("work/out/SHA256SUMS.json"))
+          print("\n| plik | rozmiar | sha256 |\n|---|---|---|")
+          for name, info in m.items():
+              print(f"| `{name}` | {info['size']} | `{info['sha256'][:16]}…` |")
+          for r in ("debloat", "microg", "identity", "verify"):
+              p = pathlib.Path(f"work/reports/{r}.json")
+              if p.exists():
+                  print(f"\n<details><summary>raport {r}</summary>\n\n```json\n"
+                        + p.read_text()[:4000] + "\n```\n</details>")
+          PY
+
+      - name: Artefakty (obraz)
+        uses: actions/upload-artifact@v4
+        with:
+          name: MysticalOS-AOSP17-microG-TB350FU
+          path: |
+            work/out/system.img
+            work/out/vbmeta_flags3.img
+            work/out/SHA256SUMS.txt
+            work/out/SHA256SUMS.json
+          retention-days: 30
+          compression-level: 0
+
+      - name: Artefakty (raporty)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raporty-budowy
+          path: |
+            work/reports/*.json
+            work/build-summary.json
+          retention-days: 30
