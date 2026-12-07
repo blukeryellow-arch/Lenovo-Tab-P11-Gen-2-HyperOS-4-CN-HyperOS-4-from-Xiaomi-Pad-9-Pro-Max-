@@ -67,9 +67,16 @@ Treble istnieje dokładnie po to, żeby nowszy system działał na starszym vend
 
 Zamiast przekonywać się nawzajem, policz to na swoich danych:
 `python3 -m kx treble` — czyta prawdziwy inwentarz HAL z Twojego bugreportu
-(`tests/fixtures/tb350fu_lshal.txt`, 96 interfejsów, 35 vendora).
+(`tests/fixtures/tb350fu_lshal.txt`, 96 interfejsów, 35 vendora) **oraz** Twoją
+sekcję `[vendor]` z `ld.config.txt`. Google podaje jednoznaczne kryterium:
+`namespace.default.isolated = true` ⇒ „dowolna wersja GSI nowsza niż system na
+urządzeniu”. U Ciebie jest `true`, więc cross-version jest **udokumentowane**,
+nie zgadywane.
 
-Werdykt: **TAK — powinno wstać.** Co go nie blokuje, a co realnie może zaboleć:
+Werdykt: **TAK — GSI nowsze niż A13 wstałoby.** Mimo to projekt **celowo stoi na
+bazie API 33** (patrz §8): wygląd A17 jest z plików, nie z numerka SDK. Poniższa
+tabela opisuje, co by zabolało przy przejściu na wyższe API — przydaje się, gdy
+kiedyś zechcesz podnieść bazę:
 
 | Element | Status na Twoim tablecie |
 |---|---|
@@ -94,20 +101,39 @@ Werdykt: **TAK — powinno wstać.** Co go nie blokuje, a co realnie może zabol
 
 ## 6. Czego świadomie NIE zrobiłem
 
-* **Nie podmieniam `ro.build.version.sdk`** ani nie „udaję” Androida 13, żeby
+* **Nie podmieniam `ro.build.version.sdk`** ani nie „udaję” wyższej wersji, żeby
   oszukać aplikacje. To jest dokładnie ten błąd, który w poprzednich wersjach
   MysticalOS (v37/v38) wymuszał patchowanie `minSdk` w launcherze. Tu SDK
-  zostaje prawdziwe (17/37).
+  zostaje prawdziwe: **33**, bo takie ma stock i takie ma baza GSI.
+* **Nie wstawiam APK-ów AOSP 17** (SystemUI, Settings, Launcher) — wymagają
+  API 37 i wysypią się na API 33 (patrz `docs/BAZA-A13-WYGLAD-A17.md`).
 * **Nie buduję `boot.img`** — nie mam źródła jądra MediaTeka dla mt8781.
-  Zostaje jądro Lenovo 5.10 (działa z AOSP 17, bo AOSP nie wymaga nowego jądra).
+  Zostaje jądro Lenovo 5.10 (AOSP nie wymaga nowszego jądra).
 * **Nie zgaduję rozmiaru partycji** — bierze się z profilu urządzenia.
 
 ## 7. Jak sam to zweryfikujesz w 30 sekund
 
 ```bash
-python3 -m kx treble                 # czy SDK 37 wejdzie na ten vendor (z Twoich HAL)
+python3 -m kx treble                 # czy GSI wejdzie na ten vendor (HAL-e + kryterium Google)
 python3 -m kx doctor                 # co jest w środowisku
 python3 -m kx avb vbmeta.img         # Twój vbmeta: endian, flags, podpis
-python3 -m pytest tests/ -q          # 77 testów, w tym Twój vbmeta, HAL i bugreport
+python3 -m kx gsi --where 33         # gdzie pobrać bazę BEZ GMS
+python3 -m pytest tests/ -q          # 135 testów, w tym Twój vbmeta, HAL i bugreport
 git log --oneline                    # historia zmian
 ```
+
+## 8. Dlaczego baza to A13, choć Treble pozwala na więcej
+
+Bo „wygląd jak AOSP 17” i „framework AOSP 17” to dwie różne rzeczy, a tylko
+pierwsza jest bezpieczna:
+
+* zasoby (czcionki, animacja, dźwięki, tapety) są **plikami** — działają na
+  dowolnym API i można je skopiować 1:1;
+* framework A17 to nowe klasy i usługi — na bazie A13 kończy się to
+  `NoSuchMethodError` w `system_server` i bootloopem;
+* dodatkowa korzyść: baza API 33 = **dokładnie ten API, na którym tablet
+  wyszedł**, więc sterowniki, HAL-e i vendor Lenovo są w macierzystej wersji.
+
+Numerki zostają prawdziwe, wygląd jest prawdziwy w granicach plików, a
+stylizacja frameworka (kolory, promienie) jest **jawnie opisana jako
+przybliżenie** — w raportach i w dokumentacji.
