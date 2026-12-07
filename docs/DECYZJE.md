@@ -118,7 +118,7 @@ python3 -m kx treble                 # czy GSI wejdzie na ten vendor (HAL-e + kr
 python3 -m kx doctor                 # co jest w środowisku
 python3 -m kx avb vbmeta.img         # Twój vbmeta: endian, flags, podpis
 python3 -m kx gsi --where 33         # gdzie pobrać bazę BEZ GMS
-python3 -m pytest tests/ -q          # 135 testów, w tym Twój vbmeta, HAL i bugreport
+python3 -m pytest tests/ -q          # 137 testów, w tym Twój vbmeta, HAL i bugreport
 git log --oneline                    # historia zmian
 ```
 

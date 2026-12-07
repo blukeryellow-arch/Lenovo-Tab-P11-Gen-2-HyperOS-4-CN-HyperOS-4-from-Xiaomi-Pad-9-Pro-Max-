@@ -122,7 +122,9 @@ def build_parser() -> argparse.ArgumentParser:
     # -- treble -----------------------------------------------------------
     p_tr = sub.add_parser("treble",
                           help="czy system SDK X wstanie na vendorze tego tabletu (rachunek Treble)")
-    p_tr.add_argument("--target-api", type=int, default=37)
+    p_tr.add_argument("--target-api", type=int, default=33,
+                      help="API systemu, o który pytamy (domyślnie 33 = baza projektu; "
+                           "37 sprawdza hipotetyczne podniesienie bazy)")
     p_tr.add_argument("--lshal", help="plik z `lshal` (domyślnie fixture z bugreportu)")
     p_tr.add_argument("--ldconfig", help="ld.config.txt (kryterium cross-version Google)")
     p_tr.add_argument("--json", action="store_true")
@@ -195,6 +197,10 @@ def _dispatch(args) -> int:
                                      "tb350fu_ldconfig_vendor.txt")
         verdict = treble.check(device, entries, target_api=args.target_api,
                                ldconfig_path=ldconfig)
+        base_sdk = device.get("verified", {}).get("sdk")
+        if args.target_api != base_sdk:
+            util.log(f"  (pytanie hipotetyczne: API {args.target_api}; projekt buduje "
+                     f"bazę API {base_sdk} — patrz docs/DECYZJE.md §8)")
         if args.json:
             import json
             print(json.dumps(verdict.to_dict(), indent=2, ensure_ascii=False))

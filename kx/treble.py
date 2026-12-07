@@ -244,9 +244,14 @@ def check(device: dict, hal_entries: list[str] | None = None,
                 f"vendor API {vendor_api} ≥ {min_vendor_api} — Treble dostarczy VNDK "
                 f"w obrazie systemu (VNDK to część systemu, nie vendora)")
     if vndk:
+        if target_api >= 34:
+            detail = "od A14 VNDK jest wbudowany w framework, nie pobierany z vendora"
+        else:
+            detail = ("VNDK 31 to jeszcze era APEX-ów z vendora, ale system dostarcza "
+                      "własną kopię w /apex — vendor go nie nadpisuje")
         verdict.notes.append(
-            f"ro.vndk.version={vndk}: dla Androida {target_api} framework nie używa już "
-            "VNDK vendora (od A14 VNDK jest wbudowany), więc ta liczba nie blokuje bootu")
+            f"ro.vndk.version={vndk}: dla Androida {target_api} ta liczba nie ogranicza "
+            f"systemu ({detail})")
 
     # ---- 2b. the official cross-version gate ----------------------------
     ldconfig = None

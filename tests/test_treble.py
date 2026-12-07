@@ -198,3 +198,21 @@ def test_official_flash_notes_cover_space_workaround():
     assert "delete-logical-partition product_a" in notes
     assert "fastbootd" in notes or "reboot fastboot" in notes
     assert "rollback" in notes.lower() or "stock" in notes
+
+
+def test_default_target_api_is_the_project_base(device, lshal_lines):
+    """`kx treble` bez argumentów ma odpowiadać na pytanie o BAZĘ projektu (33),
+    a nie o hipotetyczne API 37 — inaczej output mówi o czymś, czego nie budujemy."""
+    from kx import cli
+
+    parsed = cli.build_parser().parse_args(["treble"])
+    assert parsed.target_api == device["verified"]["sdk"] == 33
+
+
+def test_vndk_note_matches_the_target_api(device, lshal_lines):
+    a13 = treble.check(device, lshal_lines, target_api=33, ldconfig_path=LD_CONFIG)
+    a17 = treble.check(device, lshal_lines, target_api=37, ldconfig_path=LD_CONFIG)
+    assert any("dla Androida 33" in n and "VNDK" in n for n in a13.notes)
+    assert any("dla Androida 37" in n for n in a17.notes)
+    # zdanie o "A14 wbudowany" nie może się pojawić przy pytaniu o A13
+    assert not any("od A14" in n for n in a13.notes)

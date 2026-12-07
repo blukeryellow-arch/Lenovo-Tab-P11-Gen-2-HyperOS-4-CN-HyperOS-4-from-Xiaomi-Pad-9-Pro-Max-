@@ -55,7 +55,7 @@ rollback i diagnostyka bootloopu: [`docs/WGRANIE.md`](docs/WGRANIE.md).
 ```bash
 pip install pytest                        # opcjonalnie, do testów
 python3 -m kx doctor                      # co jest w środowisku
-python3 -m pytest tests/ -q               # 123 testów (super, avb, axml, microG, pipeline, tape)
+python3 -m pytest tests/ -q               # 137 testów (super, avb, axml, microG, pipeline, tape)
 
 # skąd wziąć bazę: strona Google daje tylko GSI z GMS, wariant vanilla jest na CI
 python3 -m kx gsi --where 33              # -> ci.android.com, gałąź aosp-android13-gsi
@@ -110,7 +110,7 @@ Wszystko w Pythonie, bez zależności — działa też w Termuxie na samym table
 ```
 kx/            biblioteki (lp, img, avb, props, axml, elf, vndk_lite, microg, debloat, pipeline)
 device/        profile urządzeń — wartości zmierzone, nie zgadywane
-tests/         123 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
+tests/         137 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
 docs/          DECYZJE.md, OFICJALNE-WYMAGANIA-GSI.md, BAZA-A13-WYGLAD-A17.md,
                WGRANIE.md (instrukcja), MICROG.md, TUNING.md
 .github/       CI: testy + budowa + artefakty
