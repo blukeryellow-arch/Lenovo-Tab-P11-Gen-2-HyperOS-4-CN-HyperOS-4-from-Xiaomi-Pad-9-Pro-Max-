@@ -1,0 +1,196 @@
+name: MysticalOS A13 + wygląd A17 + microG (TB350FU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      gsi_url:
+        description: "URL ZIP GSI Android 13 arm64 (baza, BEZ GMS) — API musi być 33"
+        required: true
+        default: ""
+      assets_url:
+        description: "URL ZIP obrazu AOSP 17 — z niego bierzemy czcionki/bootanimację/dźwięki"
+        required: false
+        default: ""
+      system_size:
+        description: "Rozmiar partycji system (bajty) — domyślnie z profilu device/tb350fu.json"
+        required: false
+        default: ""
+      skip_debloat:
+        description: "Nie usuwaj GMS"
+        type: boolean
+        default: false
+  push:
+    paths:
+      - "kx/**"
+      - "device/**"
+      - "tests/**"
+      - ".github/workflows/build-aosp17-microg.yml"
+  pull_request:
+    paths:
+      - "kx/**"
+      - "device/**"
+      - "tests/**"
+
+jobs:
+  test:
+    name: Testy (bez sieci)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Zależności testowe
+        run: pip install pytest
+      - name: pytest
+        run: python -m pytest tests/ -q
+
+  build:
+    name: Budowa obrazu
+    needs: test
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Ubuntu runner ma realne uprawnienia: mount loop działa, więc drzewo
+      # systemu montujemy zamiast wypakowywać debugfs-em (5-10x szybciej).
+      - name: Narzędzia
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq erofs-utils e2fsprogs android-sdk-libsparse-utils
+          python -m pip install --quiet pytest
+          python -m kx doctor
+
+      - name: Sprawdź profil urządzenia
+        run: |
+          python - <<'PY'
+          import json
+          d = json.load(open("device/tb350fu.json"))
+          p = d["partitions"]
+          print("system :", p["system"]["sizeBytes"], "B")
+          print("super  :", p["super"]["sizeBytes"], "B")
+          print("grupa  :", p["super"]["groupMaxBytes"], "B")
+          print("fs     :", d["verified"]["filesystem"])
+          assert p["system"]["sizeBytes"] == p["system"]["sectors"] * 512
+          assert d["verified"]["filesystem"] == "erofs"
+          PY
+
+      - name: Pobierz GSI (baza + zasoby wyglądu)
+        env:
+          GSI_URL: ${{ inputs.gsi_url }}
+          ASSETS_URL: ${{ inputs.assets_url }}
+        run: |
+          mkdir -p work/theme-in
+          python - <<'PY'
+          import os, pathlib
+          from kx import gsi
+          import urllib.request
+
+          def fetch(url, dest):
+              pathlib.Path(dest).parent.mkdir(parents=True, exist_ok=True)
+              if pathlib.Path(dest).exists():
+                  return dest
+              with urllib.request.urlopen(url, timeout=120) as r, open(dest, "wb") as f:
+                  while True:
+                      b = r.read(1 << 20)
+                      if not b:
+                          break
+                      f.write(b)
+              return dest
+
+          base = fetch(os.environ["GSI_URL"], "work/theme-in/base.zip")
+          info = gsi.inspect(base)
+          print(gsi.summary_text(info))
+          gsi.require_sdk(info, 33)          # twarda bramka: API 33 + bez GMS
+          print("baza OK:", info.api_name)
+
+          assets = os.environ.get("ASSETS_URL")
+          if assets:
+              a = fetch(assets, "work/theme-in/a17.zip")
+              ai = gsi.inspect(a)
+              print("zasoby:", ai.api_name, "| czcionka:", ai.font)
+          PY
+
+      - name: Podsumowanie zasobów
+        run: ls -la work/theme-in
+
+      - name: Budowa (9 etapów)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ARGS=(build --work work --gsi-url "${{ inputs.gsi_url }}" --base-sdk 33)
+          if [ -n "${{ inputs.system_size }}" ]; then
+            ARGS+=(--system-size "${{ inputs.system_size }}")
+          fi
+          if [ "${{ inputs.skip_debloat }}" = "true" ]; then
+            ARGS+=(--skip-debloat)
+          fi
+          if [ -f work/theme-in/a17.zip ]; then
+            ARGS+=(--assets-from work/theme-in/a17.zip)
+          fi
+          # nakładki RRO: źródła -> aapt2 -> overlay/
+          if command -v aapt2 >/dev/null; then
+            python - <<'PY'
+          from kx import theme
+          theme.write_overlay_sources("work/overlay-src")
+          PY
+            aapt2 compile --dir work/overlay-src/res -o work/overlay-flat.zip
+            mkdir -p work/overlay-out
+            aapt2 link -o work/overlay-out/MysticalAosp17.apk \
+              -I "$ANDROID_HOME/platforms/android-33/android.jar" \
+              --manifest work/overlay-src/AndroidManifest.xml \
+              work/overlay-flat.zip
+            ARGS+=(--overlays work/overlay-out)
+          fi
+          python -m kx "${ARGS[@]}"
+
+      - name: Weryfikacja artefaktów
+        run: python -m kx verify work/out || true
+
+      - name: Podsumowanie
+        if: always()
+        run: |
+          echo "## Wynik budowy" >> $GITHUB_STEP_SUMMARY
+          python - <<'PY' >> $GITHUB_STEP_SUMMARY || true
+          import json, pathlib
+          s = json.load(open("work/build-summary.json"))
+          print(f"- etapy: {', '.join(s['stages'])}")
+          print(f"- budżet super: `{s.get('budget')}`")
+          print(f"- czas: {s['durationSeconds']} s")
+          m = json.load(open("work/out/SHA256SUMS.json"))
+          print("\n| plik | rozmiar | sha256 |\n|---|---|---|")
+          for name, info in m.items():
+              print(f"| `{name}` | {info['size']} | `{info['sha256'][:16]}…` |")
+          for r in ("debloat", "microg", "identity", "theme", "verify"):
+              p = pathlib.Path(f"work/reports/{r}.json")
+              if p.exists():
+                  print(f"\n<details><summary>raport {r}</summary>\n\n```json\n"
+                        + p.read_text()[:4000] + "\n```\n</details>")
+          PY
+
+      - name: Artefakty (obraz)
+        uses: actions/upload-artifact@v4
+        with:
+          name: MysticalOS-AOSP17-microG-TB350FU
+          path: |
+            work/out/system.img
+            work/out/vbmeta_flags3.img
+            work/out/SHA256SUMS.txt
+            work/out/SHA256SUMS.json
+          retention-days: 30
+          compression-level: 0
+
+      - name: Artefakty (raporty)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raporty-budowy
+          path: |
+            work/reports/*.json
+            work/build-summary.json
+          retention-days: 30

@@ -1,0 +1,20 @@
+# Pochodzenie: bugreport TB350FU_EEA (2026-10-08), FS/linkerconfig/ld.config.txt
+# Kryterium oficjalne (developer.android.com/topic/generic-system-image):
+#   namespace.default.isolated = true  -> dowolna GSI NOWSZA niz system na urzadzeniu
+#   namespace.default.isolated = false -> tylko GSI w tej samej wersji Androida
+
+[vendor]
+namespace.default.isolated = true
+namespace.default.visible = true
+namespace.default.search.paths = /odm/${LIB}
+namespace.default.search.paths += /vendor/${LIB}
+namespace.default.search.paths += /vendor/${LIB}/hw
+namespace.default.search.paths += /vendor/${LIB}/egl
+namespace.vndk.isolated = true
+namespace.vndk.search.paths = /odm/${LIB}/vndk-sp
+namespace.vndk.search.paths += /odm/${LIB}/vndk
+namespace.vndk.search.paths += /vendor/${LIB}/vndk-sp
+namespace.vndk.search.paths += /vendor/${LIB}/vndk
+namespace.vndk.search.paths += /apex/com.android.vndk.v31/${LIB}
+namespace.vndk.search.paths += /odm/${LIB}
+namespace.vndk.search.paths += /vendor/${LIB}
