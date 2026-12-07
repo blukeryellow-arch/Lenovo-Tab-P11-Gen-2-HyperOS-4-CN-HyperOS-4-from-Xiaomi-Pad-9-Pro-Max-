@@ -120,6 +120,8 @@ def stage_fetch(plan: Plan) -> dict:
         util.ok(f"używam lokalnego {local.name} ({util.human(local.stat().st_size)})")
         url = ""
     elif plan.gsi_url:
+        # `ci:<build>` / `ci:<build>@assets` -> prawdziwy URL z AOSP CI
+        plan.gsi_url = gsi.expand_ci(plan.gsi_url)
         local = plan.cache / Path(plan.gsi_url).name
         if local.exists():
             util.ok(f"już pobrane: {local.name}")
@@ -382,7 +384,8 @@ def stage_theme(plan: Plan, tree: Path, device: dict) -> dict:
         util.write_json(plan.report_path("theme"), report)
         return report
 
-    result = theme.apply_assets(plan.theme_assets, tree,
+    assets = _asset_source(plan)
+    result = theme.apply_assets(assets, tree,
                                 generate_animation=plan.theme_animation)
     if plan.overlays_dir:
         theme.install_overlays(plan.overlays_dir, tree, result)
@@ -410,6 +413,22 @@ def stage_theme(plan: Plan, tree: Path, device: dict) -> dict:
             break
     util.write_json(plan.report_path("theme"), report)
     return report
+
+
+def _asset_source(plan: Plan) -> Path | None:
+    """Local file/dir or a URL (also `ci:<build>@assets`) with AOSP 17 assets."""
+    raw = plan.theme_assets
+    if raw is None:
+        return None
+    text = str(raw)
+    if text.startswith(("http://", "https://", "ci:")):
+        url = gsi.expand_ci(text)
+        local = plan.cache / Path(url).name
+        if not local.exists():
+            util.step(f"  zasoby wyglądu: {url}")
+            _download(url, local)
+        return local
+    return Path(text)
 
 
 # --------------------------------------------------------------------------

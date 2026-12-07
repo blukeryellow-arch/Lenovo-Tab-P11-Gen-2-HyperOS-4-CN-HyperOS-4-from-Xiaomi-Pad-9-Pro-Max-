@@ -110,6 +110,8 @@ def read_props_from_zip(zf: zipfile.ZipFile) -> tuple[dict, str | None]:
 def inspect(path: str | Path) -> GsiInfo:
     path = Path(path)
     info = GsiInfo(path=str(path))
+    if not path.exists():
+        raise GsiError(f"{path}: nie ma takiego pliku (pobrać: `kx gsi --where 33`)")
     if not zipfile.is_zipfile(path):
         raise GsiError(f"{path.name}: to nie jest ZIP — podaj archiwum GSI "
                        "(np. aosp-arm64-exp-*.zip), nie rozpakowany obraz")
@@ -214,7 +216,74 @@ def hint_text(sdk: int = 33) -> str:
     return "\n".join((
         f"GSI bez GMS dla API {sdk} (Android {hint['release']}):",
         f"  dashboard: {hint['download']}",
-        f"  artefakt:  aosp_arm64-img-<build>.zip",
-        f"  zasoby:    aosp_arm64-apps-<build>.zip (--assets-from)",
+        f"  artefakt:  aosp_arm64-img-<build>.zip  ->  ci:<build>",
+        f"  zasoby:    aosp_arm64-apps-<build>.zip ->  ci:<build>@assets",
+        f"  URL:       {ci_artifact_url('<build>')}",
         f"  uwaga:     {hint['note']}",
     ))
+
+
+# Google's artifact host accepts a stable, predictable path per build. Verified
+# from the CI artifacts listing: aosp_arm64-img-<build>.zip sits next to
+# aosp_arm64-apps-<build>.zip for the same build number.
+CI_ARTIFACT = ("https://ci.android.com/builds/submitted/{build}/"
+               "{target}-userdebug/latest/{name}-{build}.zip")
+
+
+def ci_artifact_url(build: int | str, kind: str = "img",
+                    target: str = "aosp_arm64") -> str:
+    """Direct download URL for a CI build artifact ("img" or "apps")."""
+    if kind not in ("img", "apps"):
+        raise ValueError(f"nieznany rodzaj artefaktu: {kind}")
+    return CI_ARTIFACT.format(build=build, target=target, name=f"{target}-{kind}")
+
+
+def expand_ci(spec: str) -> str:
+    """Turn the short form `ci:<build>[@assets]` into a real download URL.
+
+    The build number comes from the CI grid (`kx gsi --where 33`); everything
+    else is mechanical. Anything that is already a URL passes through, so the
+    flag can keep accepting ordinary https links.
+    """
+    spec = (spec or "").strip()
+    if not spec.startswith("ci:"):
+        return spec
+    body = spec[3:]
+    kind = "img"
+    if body.endswith("@assets"):
+        body, kind = body[: -len("@assets")], "apps"
+    body = body.strip("/")
+    if not body.isdigit():
+        raise GsiError(
+            f"'{spec}': numer builda musi być liczbą, np. ci:17127869 "
+            "(albo ci:17127869@assets dla zasobów wyglądu)")
+    return ci_artifact_url(body, kind)
+
+
+def materialize(spec: str, cache: str | Path) -> Path:
+    """Return a local path for a spec that may be a file, a URL or `ci:<build>`.
+
+    Kept separate from `inspect` so inspecting a *remote* image is a normal
+    operation (`kx gsi ci:17127869 --require-sdk 33`) and not something the user
+    has to do by hand in a browser.
+    """
+    text = str(spec).strip()
+    if not text.startswith(("http://", "https://", "ci:")):
+        return Path(text)
+    url = expand_ci(text)
+    cache = Path(cache)
+    cache.mkdir(parents=True, exist_ok=True)
+    name = Path(url).name or "gsi.zip"
+    dest = cache / name
+    if dest.exists() and dest.stat().st_size > 0:
+        return dest
+    import urllib.request
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    with urllib.request.urlopen(url, timeout=120) as resp, open(tmp, "wb") as fh:
+        while True:
+            block = resp.read(1 << 20)
+            if not block:
+                break
+            fh.write(block)
+    tmp.replace(dest)
+    return dest

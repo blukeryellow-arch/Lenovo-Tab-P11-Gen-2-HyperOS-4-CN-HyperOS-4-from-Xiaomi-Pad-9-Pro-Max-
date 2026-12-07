@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       gsi_url:
-        description: "URL ZIP GSI Android 13 arm64 (baza, BEZ GMS) — API musi być 33"
+        description: "URL ZIP GSI A13 arm64 BEZ GMS, albo skrót ci:<build> (AOSP CI). API musi być 33"
         required: true
         default: ""
       assets_url:
-        description: "URL ZIP obrazu AOSP 17 — z niego bierzemy czcionki/bootanimację/dźwięki"
+        description: "URL ZIP z zasobami wyglądu, albo ci:<build>@assets (ten sam build CI)"
         required: false
         default: ""
       system_size:
@@ -103,7 +103,7 @@ jobs:
                       f.write(b)
               return dest
 
-          base = fetch(os.environ["GSI_URL"], "work/theme-in/base.zip")
+          base = fetch(gsi.expand_ci(os.environ["GSI_URL"]), "work/theme-in/base.zip")
           info = gsi.inspect(base)
           print(gsi.summary_text(info))
           gsi.require_sdk(info, 33)          # twarda bramka: API 33 + bez GMS
@@ -111,7 +111,7 @@ jobs:
 
           assets = os.environ.get("ASSETS_URL")
           if assets:
-              a = fetch(assets, "work/theme-in/a17.zip")
+              a = fetch(gsi.expand_ci(assets), "work/theme-in/a17.zip")
               ai = gsi.inspect(a)
               print("zasoby:", ai.api_name, "| czcionka:", ai.font)
           PY

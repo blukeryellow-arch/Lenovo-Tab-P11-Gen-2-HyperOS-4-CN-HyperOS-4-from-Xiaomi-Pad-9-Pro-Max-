@@ -24,7 +24,9 @@ def build_parser() -> argparse.ArgumentParser:
     # -- build ------------------------------------------------------------
     p_build = sub.add_parser("build", help="zbuduj obraz system.img + vbmeta (8 etapów)")
     p_build.add_argument("--gsi", help="lokalny ZIP GSI (np. aosp-arm64-exp-*.zip)")
-    p_build.add_argument("--gsi-url", help="URL ZIP GSI (pobrany do work/cache)")
+    p_build.add_argument("--gsi-url",
+                         help="URL ZIP GSI (pobrany do work/cache) albo skrót "
+                              "ci:<build> z AOSP CI — patrz `kx gsi --where 33`")
     p_build.add_argument("--gms-dump", help="opcjonalny ZIP/IMG z GMS do wycięcia "
                                             "(weryfikuje listę usuwanych apek)")
     p_build.add_argument("--device", default="tb350fu", help="profil urządzenia")
@@ -37,8 +39,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="API bazy (domyślnie 33 = Android 13); GSI o innym API zostanie odrzucone")
     p_build.add_argument("--allow-api-mismatch", action="store_true",
                          help="nie sprawdzaj API bazy (na własne ryzyko: bootloop/lag)")
-    p_build.add_argument("--assets-from", help="ZIP GSI AOSP 17 albo katalog: stamtąd bierzemy "
-                                               "czcionki, bootanimację, dźwięki, tapety")
+    p_build.add_argument("--assets-from",
+                         help="ZIP/katalog/URL albo ci:<build>@assets: stamtąd bierzemy "
+                              "czcionki, bootanimację, dźwięki, tapety")
     p_build.add_argument("--no-theme", action="store_true", help="bez wyglądu AOSP 17")
     p_build.add_argument("--no-animation", action="store_true",
                          help="nie generuj bootanimacji, gdy brak zasobów")
@@ -107,7 +110,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     # -- gsi --------------------------------------------------------------
     p_gsi = sub.add_parser("gsi", help="co jest w GSI: API, GMS, czcionka, animacja")
-    p_gsi.add_argument("zip", nargs="?", help="archiwum GSI (niepotrzebne z --where)")
+    p_gsi.add_argument("zip", nargs="?",
+                       help="archiwum GSI: plik, URL albo ci:<build> (niepotrzebne z --where)")
+    p_gsi.add_argument("--work", default="work",
+                       help="katalog cache dla zdalnych obrazów (domyślnie work)")
     p_gsi.add_argument("--json", action="store_true")
     p_gsi.add_argument("--require-sdk", type=int, help="kod wyjścia !=0, gdy API się nie zgadza")
     p_gsi.add_argument("--where", type=int, metavar="API",
@@ -164,7 +170,7 @@ def _dispatch(args) -> int:
         if not args.zip:
             util.error("podaj plik ZIP GSI albo użyj --where API")
             return util.EXIT_USER
-        info = gsi.inspect(args.zip)
+        info = gsi.inspect(gsi.materialize(args.zip, Path(args.work) / "cache"))
         if args.json:
             import json
             print(json.dumps(info.to_dict(), indent=2, ensure_ascii=False))

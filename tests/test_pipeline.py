@@ -311,3 +311,39 @@ def test_erofs_blocksize_is_pinned():
 
     source = inspect.getsource(pipeline.stage_package)
     assert '"-b", "4096"' in source
+
+
+def test_fetch_expands_the_ci_shortcut(tmp_path, monkeypatch):
+    """`--gsi-url ci:17127869` musi stać się prawdziwym URL-em zanim cokolwiek
+    pójdzie do sieci (inaczej zbudowany URL to cache/ci:17127869)."""
+    from kx import gsi
+
+    seen = {}
+
+    def fake_download(url, dest):
+        seen["url"] = url
+        raise pipeline.PipelineError("stop-test")
+
+    monkeypatch.setattr(pipeline, "_download", fake_download)
+    plan = pipeline.Plan(work=tmp_path, gsi_url="ci:17127869")
+    with pytest.raises(pipeline.PipelineError):
+        pipeline.stage_fetch(plan)
+    assert seen["url"] == gsi.ci_artifact_url(17127869)
+    assert plan.gsi_url == gsi.ci_artifact_url(17127869)
+
+
+def test_asset_source_accepts_ci_assets(tmp_path, monkeypatch):
+    from kx import gsi
+
+    monkeypatch.setattr(pipeline, "_download",
+                        lambda url, dest: (dest.parent.mkdir(parents=True, exist_ok=True),
+                                           dest.write_bytes(b"PK\x03\x04")))
+    plan = pipeline.Plan(work=tmp_path, theme_assets="ci:17127869@assets")
+    path = pipeline._asset_source(plan)
+    assert path.name == "aosp_arm64-apps-17127869.zip"
+    assert path.read_bytes() == b"PK\x03\x04"
+
+
+def test_asset_source_passes_a_plain_path_through(tmp_path):
+    plan = pipeline.Plan(work=tmp_path, theme_assets=tmp_path / "a17.zip")
+    assert pipeline._asset_source(plan) == tmp_path / "a17.zip"

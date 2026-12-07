@@ -136,3 +136,79 @@ def test_cli_where_does_not_need_a_zip(capsys):
     assert cli.main(["gsi", "--where", "33"]) == 0
     out = capsys.readouterr().out
     assert "aosp-android13-gsi" in out
+
+
+# --------------------------------------------------------------------------
+# skrót `ci:<build>` — pełny URL bez kopiowania z dashboardu
+# --------------------------------------------------------------------------
+
+def test_ci_artifact_url_is_the_documented_layout():
+    url = gsi.ci_artifact_url(17127869)
+    assert url == ("https://ci.android.com/builds/submitted/17127869/"
+                   "aosp_arm64-userdebug/latest/aosp_arm64-img-17127869.zip")
+    assets = gsi.ci_artifact_url(17127869, "apps")
+    assert assets.endswith("aosp_arm64-apps-17127869.zip")
+
+
+def test_expand_ci_shortcuts():
+    assert gsi.expand_ci("ci:17127869").endswith("-img-17127869.zip")
+    assert gsi.expand_ci("ci:17127869@assets").endswith("-apps-17127869.zip")
+    assert gsi.expand_ci("ci:/17127869/").endswith("-img-17127869.zip")
+
+
+def test_expand_ci_leaves_plain_urls_alone():
+    url = "https://example.com/gsis/a13.zip"
+    assert gsi.expand_ci(url) == url
+    assert gsi.expand_ci("") == ""
+
+
+def test_expand_ci_rejects_a_non_numeric_build():
+    with pytest.raises(gsi.GsiError, match="numer builda"):
+        gsi.expand_ci("ci:latest")
+
+
+def test_ci_artifact_url_rejects_unknown_kind():
+    with pytest.raises(ValueError, match="nieznany rodzaj"):
+        gsi.ci_artifact_url(1, "symbols")
+
+
+def test_missing_file_says_so_instead_of_blaming_the_format(tmp_path):
+    with pytest.raises(gsi.GsiError, match="nie ma takiego pliku"):
+        gsi.inspect(tmp_path / "a13.zip")
+
+
+def test_materialize_passes_local_paths_through(tmp_path):
+    local = make_zip(tmp_path / "a13.zip")
+    assert gsi.materialize(str(local), tmp_path / "cache") == local
+
+
+def test_materialize_reuses_a_cached_download(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cached = cache / "aosp_arm64-img-17127869.zip"
+    cached.write_bytes(b"PK\x03\x04cached")
+
+    def boom(*a, **k):
+        raise AssertionError("nie powinno pobierać drugi raz")
+
+    monkeypatch.setattr("urllib.request.urlopen", boom)
+    assert gsi.materialize("ci:17127869", cache) == cached
+
+
+def test_inspect_accepts_a_ci_shortcut(tmp_path, monkeypatch):
+    """`kx gsi ci:<build> --require-sdk 33` ma działać bez ręcznego pobierania."""
+    import io
+
+    payload = make_zip(tmp_path / "src.zip").read_bytes()
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda url, timeout=0: FakeResponse(payload))
+    spec = gsi.materialize("ci:17127869", tmp_path / "cache")
+    info = gsi.inspect(spec)
+    assert info.sdk == 33

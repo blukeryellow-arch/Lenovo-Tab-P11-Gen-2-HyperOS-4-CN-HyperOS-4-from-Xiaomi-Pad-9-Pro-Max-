@@ -59,22 +59,29 @@ python3 -m pytest tests/ -q               # 123 testów (super, avb, axml, micro
 
 # skąd wziąć bazę: strona Google daje tylko GSI z GMS, wariant vanilla jest na CI
 python3 -m kx gsi --where 33              # -> ci.android.com, gałąź aosp-android13-gsi
+# wybierz numer builda z kolumny aosp_arm64 i podaj go jako ci:<build>
 
-# brama: API musi być 33 i w obrazie nie może być GMS
-python3 -m kx gsi aosp_arm64-img-<build>.zip --require-sdk 33
+# brama: API musi być 33 i w obrazie nie może być GMS (przyjmie URL albo .zip)
+python3 -m kx gsi ci:17127869 --require-sdk 33
 
+# budowa: baza + zasoby wyglądu z TEGO SAMEGO builda CI (artefakt -apps-)
 python3 -m kx build \
-  --gsi aosp-arm64-13.zip \
-  --assets-from aosp-arm64-17.zip \
+  --gsi-url ci:17127869 \
+  --assets-from ci:17127869@assets \
   --base-sdk 33 \
   --work work
 ```
+
+`17127869` to przykładowy, prawdziwy numer builda z gałęzi `aosp-android13-gsi`
+(2026-12-04). Zawsze weź najnowszy z dashboardu — numer się zmienia.
+Skrót `ci:<build>` działa też lokalnie: `kx` sam tłumaczy go na pełny URL
+artefaktu, więc nie trzeba nic wklejać z przeglądarki.
 
 Wynik: `work/out/system.img`, `work/out/vbmeta_flags3.img`, `work/out/SHA256SUMS.txt`
 + raporty JSON każdego etapu w `work/reports/`.
 
 W CI: **Actions → „MysticalOS A13 + wygląd A17 + microG (TB350FU)” → Run workflow**,
-podaj `gsi_url` (baza A13) i opcjonalnie `assets_url` (obraz A17).
+podaj `gsi_url` (np. `ci:17127869`) i opcjonalnie `assets_url` (np. `ci:17127869@assets`).
 Artefakt: `MysticalOS-AOSP17-microG-TB350FU`.
 
 ## Narzędzia (`kx`)
