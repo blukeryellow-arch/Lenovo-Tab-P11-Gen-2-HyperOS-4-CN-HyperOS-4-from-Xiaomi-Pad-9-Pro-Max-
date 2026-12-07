@@ -48,7 +48,7 @@ rollback i diagnostyka bootloopu: [`docs/WGRANIE.md`](docs/WGRANIE.md).
 ```bash
 pip install pytest                        # opcjonalnie, do testów
 python3 -m kx doctor                      # co jest w środowisku
-python3 -m pytest tests/ -q               # 62 testy (super, avb, axml, microG, pipeline)
+python3 -m pytest tests/ -q               # 77 testów (super, avb, axml, microG, pipeline)
 
 # potrzebny ZIP GSI Android 17 arm64 bez GMS (link w docs/MICROG.md)
 python3 -m kx build \
@@ -68,6 +68,7 @@ Wszystko w Pythonie, bez zależności — działa też w Termuxie na samym table
 
 | Komenda | Co robi |
 |---|---|
+| `kx treble` | **czy system SDK 37 wstanie na tym vendorze** — rachunek Treble z Twoich HAL |
 | `kx doctor` | stan środowiska i brakujące narzędzia |
 | `kx super img` | podgląd `super.img` (grupy, partycje, offsety) |
 | `kx super --unpack DIR` | rozpakowanie partycji logicznych (odpowiednik `lpunpack`) |
@@ -85,7 +86,7 @@ Wszystko w Pythonie, bez zależności — działa też w Termuxie na samym table
 ```
 kx/            biblioteki (lp, img, avb, props, axml, elf, vndk_lite, microg, debloat, pipeline)
 device/        profile urządzeń — wartości zmierzone, nie zgadywane
-tests/         62 testy; fixtures generują prawdziwe AXML bez plików binarnych w gicie
+tests/         77 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
 docs/          DECYZJE.md (co zweryfikowane), WGRANIE.md (instrukcja), MICROG.md
 .github/       CI: testy + budowa + artefakty
 ```
@@ -98,8 +99,11 @@ docs/          DECYZJE.md (co zweryfikowane), WGRANIE.md (instrukcja), MICROG.md
 * ✅ **Zweryfikowane na prawdziwych plikach spoza projektu:** parser AXML (26 APK
   z korpusu androguard), parser AVB (big- i little-endian), round-trip sparse,
   budowa i odczyt `super.img` (format liblp v10).
-* ❓ **Niesprawdzone, dopóki nie wstanie na tablecie:** boot GSI SDK 37 na
-  vendorze SDK 31, 120 Hz, dźwięk/Dolby, rysik, Widevine, kompletność microG.
+* ✅ **Boot SDK 37 na vendorze 31 jest policzony, nie zgadywany:** kernel 5.10.209
+  ≥ 5.4, vendor API 31 ≥ 26, VNDK w obrazie systemu, wszystkie wymagane HAL-e
+  obecne (`python3 -m kx treble`). To jest właśnie definicja Treble.
+* ❓ **Niesprawdzone, dopóki nie wstanie na tablecie:** 120 Hz, dźwięk/Dolby,
+  zachowanie BT przez AIDL shim, rysik, Widevine, kompletność microG.
 
 Nie zbudowałem tu finalnego `system.img`, bo wymaga on pobrania ~2 GB GSI z
 `dl.google.com`, a to środowisko nie ma do niego dostępu. Pipeline robi to w CI

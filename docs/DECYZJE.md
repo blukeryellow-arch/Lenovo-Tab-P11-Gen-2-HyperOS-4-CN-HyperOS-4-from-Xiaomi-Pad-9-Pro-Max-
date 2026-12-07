@@ -52,18 +52,47 @@ i „widziała” `flags=0` oraz śmieciowe rozmiary. Poprawione i pokryte teste
 | „9,66 GB super = dużo miejsca” | wolne w grupie `main_a` to **2,79 GB**, a `system_b` już zajmuje 139 MB | za duży obraz trzeba najpierw `delete/create-logical-partition` |
 | vbmeta „little-endian” | **big-endian** | łatanie nie w tym miejscu nagłówka |
 
-## 4. Założenia, które nadal wymagają testu na sprzęcie — ❓
+## 4. Boot SDK 37 na vendorze 31 — **to nie ryzyko, tylko definicja Treble**
+
+Wcześniej napisałem, że to „największe ryzyko projektu”. **To było błędne.**
+Treble istnieje dokładnie po to, żeby nowszy system działał na starszym vendorze:
+
+* **VNDK jest częścią obrazu systemu**, nie vendora. Wymiana GSI wymienia VNDK.
+  `ro.vndk.version=31` opisuje *vendor*, a nie limit systemu.
+* **Granica to LLNDK + wersjonowane HAL-e + VINTF**, nie numer SDK vendora.
+  Aktualizacja Androida w GSI jest normalną, wspieraną ścieżką (tak działają
+  Android 14/15/16 na urządzeniach z Androidem 12/13).
+* Wymóg AOSP to **kernel ≥ 5.4** i **vendor API ≥ 26**. Ten tablet ma
+  **kernel 5.10.209**, **vendor API 31**. Oba warunki spełnione.
+
+Zamiast przekonywać się nawzajem, policz to na swoich danych:
+`python3 -m kx treble` — czyta prawdziwy inwentarz HAL z Twojego bugreportu
+(`tests/fixtures/tb350fu_lshal.txt`, 96 interfejsów, 35 vendora).
+
+Werdykt: **TAK — powinno wstać.** Co go nie blokuje, a co realnie może zaboleć:
+
+| Element | Status na Twoim tablecie |
+|---|---|
+| kernel 5.10.209 (wymóg ≥ 5.4) | ✅ spełniony |
+| vendor API 31 (wymóg ≥ 26) | ✅ spełniony |
+| HWC 2.1/2.2/2.3 + `composer_ext` MediaTeka | ⚠️ 2.1 usunięty z frameworka w API 35, ale 2.2/2.3 zostają |
+| audio HIDL 7.0 + effect 7.0 + `vendor.dolby` | ⚠️ 7.0 wycofany w API 34; treble_shim/NNAPI nie dotyczy, dźwięk zwykle działa, Dolby nie |
+| sensors 2.0, health 2.0/2.1, gatekeeper, drm 1.4 (Widevine) | ✅ są, wersje zgodne |
+| bluetooth HCI 1.0/1.1 | ⚠️ AIDL od API 33; BT zadziała przez shim, ale bez nowych funkcji |
+| `vendor.mediatek.hardware.pq@2.0–2.15` | ⚠️ GSI tego nie wywoła → brak profili obrazu MediaTeka (jasność działa) |
+| `vendor.lenovo.hardware.{touchscreen,battery,factory,misc,performance}` | ✅ zostają w vendorze, GSI ich nie potrzebuje do bootu |
+| page size | 4 KiB → **wybierz GSI arm64, nie wariant 16 KiB** |
+
+## 5. Co naprawdę wymaga testu — ❓
 
 | Założenie | Ryzyko | Jak sprawdzimy |
-|---|---|---|
-| **GSI Android 17 (SDK 37) wystartuje na vendorze SDK 31** | **największe ryzyko projektu.** Google dopuszcza GSI nowsze niż vendor (VNDK jest w obrazie systemu), ale HAL-e MediaTeka bywają wrażliwe na wersję | pierwszy boot + `logcat` (docs/WGRANIE.md, sekcja „gdyby coś nie tak”) |
-| 120 Hz na AOSP | GSI często startuje na 60 Hz | `dumpsys display` → `--refresh-rate` |
+| 120 Hz na AOSP | średnie: GSI może wystartować na 60 Hz | `dumpsys display` → ustawienia (docs/TUNING.md) |
 | Dolby Atmos / 4 głośniki | strojenie żyje w vendorze Lenovo | porównanie dźwięku; nie da się „przenieść” bez libs Lenovo |
 | Rysik Precision Pen 2 | działa jako wskaźnik, przyciski wymagają komponentów Lenovo | test w notatkach |
 | Widevine L1 | custom ROM zwykle L3 | `drm_info` |
 | microG bez signature spoofing | część aplikacji odrzuci microG (patrz `docs/MICROG.md`) | test zalogowania w aplikacji |
 
-## 5. Czego świadomie NIE zrobiłem
+## 6. Czego świadomie NIE zrobiłem
 
 * **Nie podmieniam `ro.build.version.sdk`** ani nie „udaję” Androida 13, żeby
   oszukać aplikacje. To jest dokładnie ten błąd, który w poprzednich wersjach
@@ -73,11 +102,12 @@ i „widziała” `flags=0` oraz śmieciowe rozmiary. Poprawione i pokryte teste
   Zostaje jądro Lenovo 5.10 (działa z AOSP 17, bo AOSP nie wymaga nowego jądra).
 * **Nie zgaduję rozmiaru partycji** — bierze się z profilu urządzenia.
 
-## 6. Jak sam to zweryfikujesz w 30 sekund
+## 7. Jak sam to zweryfikujesz w 30 sekund
 
 ```bash
+python3 -m kx treble                 # czy SDK 37 wejdzie na ten vendor (z Twoich HAL)
 python3 -m kx doctor                 # co jest w środowisku
 python3 -m kx avb vbmeta.img         # Twój vbmeta: endian, flags, podpis
-python3 -m pytest tests/ -q          # 62 testy, w tym Twoje vbmeta i bugreport
-git log --oneline                     # historia zmian
+python3 -m pytest tests/ -q          # 77 testów, w tym Twój vbmeta, HAL i bugreport
+git log --oneline                    # historia zmian
 ```

@@ -7,7 +7,8 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import __version__, avb, debloat, img, lp, microg, pipeline, util, vndk_lite
+from . import (__version__, avb, debloat, img, lp, microg, pipeline, treble,
+               util, vndk_lite)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -93,6 +94,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver = sub.add_parser("verify", help="sprawdź artefakty (obraz, vbmeta, sumy)")
     p_ver.add_argument("path", help="katalog out/ albo pojedynczy plik")
 
+    # -- treble -----------------------------------------------------------
+    p_tr = sub.add_parser("treble",
+                          help="czy system SDK X wstanie na vendorze tego tabletu (rachunek Treble)")
+    p_tr.add_argument("--target-api", type=int, default=37)
+    p_tr.add_argument("--lshal", help="plik z `lshal` (domyślnie fixture z bugreportu)")
+    p_tr.add_argument("--json", action="store_true")
+
     # -- doctor -----------------------------------------------------------
     p_doc = sub.add_parser("doctor", help="sprawdź środowisko i dostępność narzędzi")
     p_doc.add_argument("--json", action="store_true")
@@ -125,6 +133,20 @@ def main(argv: list[str] | None = None) -> int:
 
 def _dispatch(args) -> int:
     command = args.command
+
+    if command == "treble":
+        device = pipeline.load_device(getattr(args, "device", "tb350fu"))
+        lshal_path = args.lshal or (pipeline.ROOT / "tests" / "fixtures" /
+                                    "tb350fu_lshal.txt")
+        entries = Path(lshal_path).read_text(encoding="utf-8").splitlines() \
+            if Path(lshal_path).exists() else None
+        verdict = treble.check(device, entries, target_api=args.target_api)
+        if args.json:
+            import json
+            print(json.dumps(verdict.to_dict(), indent=2, ensure_ascii=False))
+            return 0 if verdict.allowed else util.EXIT_USER
+        print(treble.summary_text(verdict))
+        return 0 if verdict.allowed else util.EXIT_USER
 
     if command == "doctor":
         report = pipeline.toolchain_report()
