@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       gsi_url:
-        description: "URL ZIP GSI A13 arm64 BEZ GMS, albo skrót ci:<build> (AOSP CI). API musi być 33"
+        description: "GSI bez GMS: a13-ponces | ci:<build> | URL. API musi być 33 (lista: kx gsi --sources 33)"
         required: true
         default: ""
       assets_url:
@@ -87,7 +87,7 @@ jobs:
         run: |
           mkdir -p work/theme-in
           python - <<'PY'
-          import os, pathlib
+          import os, pathlib, urllib.parse
           from kx import gsi
           import urllib.request
 
@@ -103,7 +103,10 @@ jobs:
                       f.write(b)
               return dest
 
-          base = fetch(gsi.expand_ci(os.environ["GSI_URL"]), "work/theme-in/base.zip")
+          url = gsi.expand_ci(gsi.source_url(os.environ["GSI_URL"]))
+          dest = "work/theme-in/" + (urllib.parse.urlparse(url).path.rsplit("/", 1)[-1]
+                                     or "base.zip")
+          base = fetch(url, dest)
           info = gsi.inspect(base)
           print(gsi.summary_text(info))
           gsi.require_sdk(info, 33)          # twarda bramka: API 33 + bez GMS
@@ -125,7 +128,8 @@ jobs:
         run: |
           # GSI jest już pobrane i zwalidowane w kroku "Pobierz GSI" — używamy pliku,
           # żeby nie ściągać ~1.5 GB drugi raz i nie ryzykować innej bajtowo kopii.
-          ARGS=(build --work work --gsi work/theme-in/base.zip --base-sdk 33)
+          BASE=$(ls work/theme-in/base.zip work/theme-in/*.xz work/theme-in/*.img 2>/dev/null | head -1)
+          ARGS=(build --work work --gsi "$BASE" --base-sdk 33)
           if [ -n "${{ inputs.system_size }}" ]; then
             ARGS+=(--system-size "${{ inputs.system_size }}")
           fi

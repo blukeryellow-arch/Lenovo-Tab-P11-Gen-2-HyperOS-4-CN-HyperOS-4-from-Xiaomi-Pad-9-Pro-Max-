@@ -59,22 +59,23 @@ rollback i diagnostyka bootloopu: [`docs/WGRANIE.md`](docs/WGRANIE.md).
 ```bash
 pip install pytest                        # opcjonalnie, do testów
 python3 -m kx doctor                      # co jest w środowisku
-python3 -m pytest tests/ -q               # 137 testów (super, avb, axml, microG, pipeline, theme, GSI)
+python3 -m pytest tests/ -q               # 150 testów (super, avb, axml, microG, pipeline, theme, GSI)
 
-# skąd wziąć bazę: strona Google daje tylko GSI z GMS, wariant vanilla jest na CI
-python3 -m kx gsi --where 33              # -> ci.android.com, gałąź aosp-android13-gsi
-# wybierz numer builda z kolumny aosp_arm64 i podaj go jako ci:<build>
+# skąd wziąć bazę — 5 źródeł, żadne nie wymaga strony Google z GMS
+python3 -m kx gsi --sources 33            # zapisane buildy A13 (m.in. a13-ponces)
+python3 -m kx gsi --where 33              # albo AOSP CI: gałąź aosp-android13-gsi
 
-# brama: API musi być 33 i w obrazie nie może być GMS (przyjmie URL albo .zip)
-python3 -m kx gsi ci:17127869 --require-sdk 33
+# brama: API musi być 33 i w obrazie nie może być GMS
+# (przyjmuje .zip, .img, .img.xz, URL oraz nazwy źródeł)
+python3 -m kx gsi a13-ponces --require-sdk 33
 
-# budowa: baza + zasoby wyglądu z TEGO SAMEGO builda CI (artefakt -apps-)
-python3 -m kx build \
-  --gsi-url ci:17127869 \
-  --assets-from ci:17127869@assets \
-  --base-sdk 33 \
-  --work work
+# budowa: baza + zasoby wyglądu
+python3 -m kx build --gsi-url a13-ponces --base-sdk 33 --work work
+# albo z Google CI, z zasobami z tego samego builda:
+python3 -m kx build --gsi-url ci:17127869 --assets-from ci:17127869@assets --work work
 ```
+
+Pełna lista źródeł, zmierzone blokady sieci i formaty: [`docs/POBIERANIE-AOSP.md`](docs/POBIERANIE-AOSP.md).
 
 `17127869` to przykładowy, prawdziwy numer builda z gałęzi `aosp-android13-gsi`
 (2026-12-04). Zawsze weź najnowszy z dashboardu — numer się zmienia.
@@ -96,6 +97,7 @@ Wszystko w Pythonie, bez zależności — działa też w Termuxie na samym table
 |---|---|
 | `kx gsi` | co jest w GSI: API, GMS, czcionka; `--require-sdk 33` to twarda brama |
 | `kx gsi --where 33` | gdzie pobrać GSI **bez GMS** (AOSP CI; strona Google ma tylko GMS) |
+| `kx gsi --sources 33` | zapisane buildy A13, w tym społecznościowe (`.img.xz`) |
 | `kx treble` | czy GSI wstanie na tym vendorze: HAL-e, VNDK + oficjalne kryterium Google |
 | `kx doctor` | stan środowiska i brakujące narzędzia |
 | `kx super img` | podgląd `super.img` (grupy, partycje, offsety) |
@@ -115,8 +117,9 @@ Wszystko w Pythonie, bez zależności — działa też w Termuxie na samym table
 ```
 kx/            biblioteki (lp, img, avb, props, axml, elf, vndk_lite, microg, debloat, pipeline)
 device/        profile urządzeń — wartości zmierzone, nie zgadywane
-tests/         137 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
-docs/          DECYZJE.md, OFICJALNE-WYMAGANIA-GSI.md, BAZA-A13-WYGLAD-A17.md,
+tests/         150 testów; fixtures generują prawdziwe AXML bez plików binarnych w gicie
+docs/          DECYZJE.md, POBIERANIE-AOSP.md, OFICJALNE-WYMAGANIA-GSI.md,
+               BAZA-A13-WYGLAD-A17.md,
                WGRANIE.md (instrukcja), MICROG.md, TUNING.md (w tym root)
 .github/       CI: testy + budowa + artefakty
 ```
