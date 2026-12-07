@@ -33,6 +33,21 @@ _ASSIGN = re.compile(r"^([A-Za-z0-9_.\-]+)=(.*)$")
 API_TO_RELEASE = {31: "12", 32: "12L", 33: "13", 34: "14", 35: "15", 36: "16", 37: "17"}
 
 
+# Google's own hint where the GMS-free build lives: the AOSP CI dashboard for the
+# release branch. The "apps" artifact next to the img archive is what we use as the
+# source of Android 17 visual assets (fonts, wallpapers, sounds) later.
+CI_BRANCHES = {
+    29: "aosp-android10-gsi",
+    30: "aosp-android11-gsi",
+    31: "aosp-android12-gsi",
+    33: "aosp-android13-gsi",
+    34: "aosp-android14-gsi",
+    35: "aosp-android15-gsi",
+    36: "aosp-android16-gsi",
+    37: "aosp-android17-gsi",
+}
+
+
 @dataclass
 class GsiInfo:
     path: str
@@ -159,3 +174,47 @@ def summary_text(info: GsiInfo) -> str:
     lines.append(f"  bootanimacja w obrazie: {'tak' if info.has_a17_bootanimation else 'nie'}")
     lines.append(f"  czcionka: {info.font or 'brak/nieznana'}")
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
+# where to get a GMS-free image
+# --------------------------------------------------------------------------
+
+def ci_hint(sdk: int = 33) -> dict:
+    """Google's documented route to a *GMS-free* GSI: the AOSP CI branch grid.
+
+    The download page on developer.android.com only serves builds that bundle
+    GMS (the licence is explicitly "testing only"), so the vanilla image has to
+    come from CI. Both URLs are stable strings, no scraping involved.
+    """
+    branch = CI_BRANCHES.get(sdk)
+    if not branch:
+        return {"sdk": sdk, "branch": None,
+                "note": f"brak znanej gałęzi CI dla API {sdk}"}
+    grid = f"https://ci.android.com/builds/branches/{branch}/grid"
+    return {
+        "sdk": sdk,
+        "release": API_TO_RELEASE.get(sdk),
+        "branch": branch,
+        "grid": grid,
+        "download": f"{grid}?hl=pl",
+        "artifacts": (f"https://ci.android.com/builds/branches/{branch}/grid"
+                      "?head=<build>&tail=<build>  ->  aosp_arm64-img-<build>.zip"),
+        "assets": "ten sam build, plik aosp_arm64-apps-<build>.zip (tapety/dźwięki AOSP)",
+        "note": ("wybierz kolumnę aosp_arm64 / userdebug, potem "
+                 "aosp_arm64-img-<build>.zip; wariant 'gsi_gms_*' z tej strony "
+                 "pomijasz, bo zawiera GMS"),
+    }
+
+
+def hint_text(sdk: int = 33) -> str:
+    hint = ci_hint(sdk)
+    if not hint["branch"]:
+        return hint["note"]
+    return "\n".join((
+        f"GSI bez GMS dla API {sdk} (Android {hint['release']}):",
+        f"  dashboard: {hint['download']}",
+        f"  artefakt:  aosp_arm64-img-<build>.zip",
+        f"  zasoby:    aosp_arm64-apps-<build>.zip (--assets-from)",
+        f"  uwaga:     {hint['note']}",
+    ))

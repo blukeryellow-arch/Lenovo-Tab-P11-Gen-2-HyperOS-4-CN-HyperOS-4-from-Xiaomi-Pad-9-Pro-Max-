@@ -118,7 +118,9 @@ Po bootcie sprawdź:
 
 ```bash
 adb shell getprop ro.mysticalos.edition      # aosp17-microg
-adb shell getprop ro.build.version.sdk       # 37
+adb shell getprop ro.mysticalos.look         # aosp17-style
+adb shell getprop ro.build.version.sdk       # 33  <- framework jest A13, tak ma być
+adb shell getprop ro.vendor.build.version.sdk  # 31 <- vendor Lenovo, nietknięty
 adb shell pm list packages | grep -E "microg|gms|vending"
 #   package:com.google.android.gms     <- to microG (GmsCore), nie Google
 #   package:com.google.android.gsf     <- GsfProxy

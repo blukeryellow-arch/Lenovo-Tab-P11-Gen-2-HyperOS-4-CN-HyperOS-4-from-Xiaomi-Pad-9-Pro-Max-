@@ -100,8 +100,10 @@ GMS_PROP_KEYS = (
 )
 
 IDENTITY_PROPS = {
-    # keep the platform SDK truthful: never lie about the API level
+    # Framework jest API 33 — nie udajemy 37. Te dwa propsy opisują tylko
+    # pochodzenie zasobów wizualnych i obecność microG.
     "ro.aosp17.microg": "1",
+    "ro.mysticalos.look": "aosp17-style",
     "ro.mysticalos.edition": "aosp17-microg",
     "persist.sys.microg.enabled": "true",
 }

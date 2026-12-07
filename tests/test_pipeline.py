@@ -74,6 +74,26 @@ def test_image_beyond_group_is_refused(tmp_path):
         pipeline.check_super_budget(plan, device)
 
 
+def test_cli_system_size_defaults_to_profile(tmp_path):
+    """Regression: parser miał wpisane 3 489 660 928 B, czyli więcej niż realny
+    system_a (3 437 420 544 B) — nadpisywał profil i wymuszał resize bez potrzeby."""
+    from kx import cli
+
+    device = pipeline.load_device("tb350fu")
+    parsed = cli.build_parser().parse_args(["build", "--work", str(tmp_path)])
+    assert parsed.system_size is None
+    size = parsed.system_size or device["partitions"]["system"]["sizeBytes"]
+    assert size == device["partitions"]["system"]["sizeBytes"]
+    assert pipeline.Plan(work=tmp_path, system_size=size).system_size == 3_437_420_544
+
+
+def test_cli_system_size_can_still_be_overridden(tmp_path):
+    from kx import cli
+
+    parsed = cli.build_parser().parse_args(["build", "--system-size", "4000000000"])
+    assert parsed.system_size == 4_000_000_000
+
+
 # --------------------------------------------------------------------------
 # build.prop identity
 # --------------------------------------------------------------------------
@@ -243,3 +263,15 @@ def test_cli_avb_on_real_header(tmp_path, capsys):
     src.write_bytes(lenovo_stock_flags0())
     assert cli.main(["avb", str(src), "--patch", str(tmp_path / "out.img")]) == 0
     assert avb.read(tmp_path / "out.img").flags == 3
+
+
+def test_microg_min_sdk_uses_base_sdk_not_a_hardcoded_17(tmp_path):
+    """Regression: etap microG sprawdzał minSdk wobec API 37 (Android 17),
+    choć budujemy framework API 33 — pakiet wymagający 34 przeszedłby cicho."""
+    plan = pipeline.Plan(work=tmp_path, base_sdk=33)
+    assert plan.base_sdk == 33
+    import inspect
+
+    source = inspect.getsource(pipeline.stage_microg)
+    assert "plan.base_sdk" in source
+    assert "device_sdk = 37" not in source

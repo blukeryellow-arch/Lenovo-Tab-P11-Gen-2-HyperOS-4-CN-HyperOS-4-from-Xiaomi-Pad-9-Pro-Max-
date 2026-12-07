@@ -432,9 +432,6 @@ def write_overlay_sources(dest: str | Path, overlay_name: str = "MysticalAosp17"
     util.write_text(dest / "res" / "values" / "dimens.xml",
                     '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
                     f"{dimens}\n</resources>\n")
-    saved = []
-    for path in dest.rglob("*.xml"):
-        pass
     return dest
 
 

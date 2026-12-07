@@ -123,7 +123,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ARGS=(build --work work --gsi-url "${{ inputs.gsi_url }}" --base-sdk 33)
+          # GSI jest już pobrane i zwalidowane w kroku "Pobierz GSI" — używamy pliku,
+          # żeby nie ściągać ~1.5 GB drugi raz i nie ryzykować innej bajtowo kopii.
+          ARGS=(build --work work --gsi work/theme-in/base.zip --base-sdk 33)
           if [ -n "${{ inputs.system_size }}" ]; then
             ARGS+=(--system-size "${{ inputs.system_size }}")
           fi

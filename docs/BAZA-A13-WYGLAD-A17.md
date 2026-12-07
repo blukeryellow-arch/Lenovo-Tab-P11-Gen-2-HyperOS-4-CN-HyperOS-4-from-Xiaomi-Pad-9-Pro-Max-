@@ -38,6 +38,12 @@ i tak jest opisany w raportach i w `docs/DECYZJE.md`.
 ## Użycie
 
 ```bash
+# 0) skąd wziąć bazę BEZ GMS — strona Google serwuje tylko warianty z GMS
+python3 -m kx gsi --where 33
+#   https://ci.android.com/builds/branches/aosp-android13-gsi/grid
+#   -> kolumna aosp_arm64 / userdebug -> aosp_arm64-img-<build>.zip
+#   -> ten sam build: aosp_arm64-apps-<build>.zip (tapety/dźwięki AOSP na --assets-from)
+
 # 1) baza: GSI Android 13 bez GMS (walidowane automatycznie)
 python3 -m kx gsi aosp-arm64-13.zip --require-sdk 33
 

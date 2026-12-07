@@ -29,8 +29,9 @@ def build_parser() -> argparse.ArgumentParser:
                                             "(weryfikuje listę usuwanych apek)")
     p_build.add_argument("--device", default="tb350fu", help="profil urządzenia")
     p_build.add_argument("--work", default="work", help="katalog roboczy")
-    p_build.add_argument("--system-size", type=int, default=3_489_660_928,
-                         help="rozmiar partycji system w bajtach (PS na TB350FU)")
+    p_build.add_argument("--system-size", type=int, default=None,
+                         help="rozmiar partycji system w bajtach; domyślnie z profilu "
+                              "device/tb350fu.json (3 437 420 544 B = 6713712 sektorów)")
     p_build.add_argument("--version-id", default="1.0", help="wersja wydania")
     p_build.add_argument("--base-sdk", type=int, default=33,
                          help="API bazy (domyślnie 33 = Android 13); GSI o innym API zostanie odrzucone")
@@ -106,9 +107,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     # -- gsi --------------------------------------------------------------
     p_gsi = sub.add_parser("gsi", help="co jest w GSI: API, GMS, czcionka, animacja")
-    p_gsi.add_argument("zip")
+    p_gsi.add_argument("zip", nargs="?", help="archiwum GSI (niepotrzebne z --where)")
     p_gsi.add_argument("--json", action="store_true")
     p_gsi.add_argument("--require-sdk", type=int, help="kod wyjścia !=0, gdy API się nie zgadza")
+    p_gsi.add_argument("--where", type=int, metavar="API",
+                       help="nie sprawdzaj pliku, tylko pokaż skąd wziąć GSI bez GMS")
 
     # -- treble -----------------------------------------------------------
     p_tr = sub.add_parser("treble",
@@ -152,6 +155,15 @@ def _dispatch(args) -> int:
     command = args.command
 
     if command == "gsi":
+        if args.where:
+            if args.where not in gsi.CI_BRANCHES:
+                util.warn(f"nie znam gałęzi CI dla API {args.where}; "
+                          f"znane: {', '.join(str(k) for k in sorted(gsi.CI_BRANCHES))}")
+            print(gsi.hint_text(args.where))
+            return 0
+        if not args.zip:
+            util.error("podaj plik ZIP GSI albo użyj --where API")
+            return util.EXIT_USER
         info = gsi.inspect(args.zip)
         if args.json:
             import json
@@ -204,13 +216,15 @@ def _dispatch(args) -> int:
         return 0
 
     if command == "build":
+        profile = pipeline.load_device(args.device)
+        system_size = args.system_size or profile["partitions"]["system"]["sizeBytes"]
         plan = pipeline.Plan(
             work=Path(args.work),
             device=args.device,
             gsi_zip=Path(args.gsi) if args.gsi else None,
             gsi_url=args.gsi_url or "",
             gms_dump=Path(args.gms_dump) if args.gms_dump else None,
-            system_size=args.system_size,
+            system_size=system_size,
             version=args.version_id,
             keep_removed=args.keep_removed,
             skip_debloat=args.skip_debloat,
@@ -364,10 +378,12 @@ def _dispatch(args) -> int:
                 if avb.is_vbmeta(image):
                     problems += [f"{image.name}: {p}" for p in avb.verify(image)]
                     util.log(avb.describe(avb.read(image)))
-                elif lp.read_super_safe(image):
+                elif _read_super_safe(image):
                     sub, _ = lp.verify(image)
                     problems += [f"{image.name}: {p}" for p in sub]
                     util.log(f"{image.name}: super.img poprawny")
+                else:
+                    util.warn(f"{image.name}: ani vbmeta, ani super.img — pomijam")
             sums = path / "SHA256SUMS.txt"
             if sums.exists():
                 util.ok("SHA256SUMS.txt obecny")

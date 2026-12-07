@@ -104,3 +104,35 @@ def test_cli_require_sdk_exit_code(tmp_path, capsys):
     assert cli.main(["gsi", str(bad), "--require-sdk", "33"]) == 2
     good = make_zip(tmp_path / "a13.zip")
     assert cli.main(["gsi", str(good), "--require-sdk", "33"]) == 0
+
+
+# --------------------------------------------------------------------------
+# gdzie wziąć GSI bez GMS (dokumentacja Google kieruje na CI, nie na stronę z GMS)
+# --------------------------------------------------------------------------
+
+def test_ci_hint_points_at_the_release_branch():
+    hint = gsi.ci_hint(33)
+    assert hint["branch"] == "aosp-android13-gsi"
+    assert hint["download"].startswith("https://ci.android.com/builds/branches/")
+    assert "aosp_arm64-img" in hint["artifacts"]
+
+
+def test_hint_text_mentions_img_and_apps_artifacts():
+    text = gsi.hint_text(33)
+    assert "aosp_arm64-img" in text
+    assert "aosp_arm64-apps" in text
+    assert "GMS" in text
+
+
+def test_ci_hint_for_unknown_api_is_explicit():
+    hint = gsi.ci_hint(99)
+    assert hint["branch"] is None
+    assert "brak znanej gałęzi" in hint["note"]
+
+
+def test_cli_where_does_not_need_a_zip(capsys):
+    from kx import cli
+
+    assert cli.main(["gsi", "--where", "33"]) == 0
+    out = capsys.readouterr().out
+    assert "aosp-android13-gsi" in out

@@ -327,7 +327,8 @@ def stage_microg(plan: Plan, tree: Path, device: dict) -> dict:
     packages = microg.fetch_all(plan.cache / "microg", plan.microg_pins,
                                 plan.offline_microg)
     util.log(microg.summary_text(packages))
-    device_sdk = 37  # Android 17 = API 37; kept here as the single source of truth
+    # SDK bazy, nie „docelowego wyglądu”: ten ROM ma framework API 33.
+    device_sdk = plan.base_sdk
     installed = microg.install(packages, tree, device_sdk=device_sdk,
                                grant_defaults=True)
     problems = microg.verify(tree, packages)
@@ -341,7 +342,7 @@ def stage_microg(plan: Plan, tree: Path, device: dict) -> dict:
 
 
 def stage_identity(plan: Plan, tree: Path, device: dict) -> dict:
-    util.step("identity: build.prop (AOSP 17 + microG)")
+    util.step(f"identity: build.prop (API {plan.base_sdk} + microG)")
     prop_files = []
     for rel in ("system/build.prop", "build.prop"):
         candidate = tree / rel
