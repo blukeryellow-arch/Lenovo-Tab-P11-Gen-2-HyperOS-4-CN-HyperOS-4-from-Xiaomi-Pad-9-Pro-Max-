@@ -6,3 +6,4 @@ a13-ponces
 # trigger: diagnostyka przez adnotacje
 # trigger 3: warunek added/modified
 # trigger 4: refaktor na build-core (workflow_call)
+# trigger 5: diagnostyka
