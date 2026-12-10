@@ -466,6 +466,31 @@ class _Ext4:
         return found
 
 
+def _force_dir(path: Path) -> None:
+    """Make sure `path` is a directory, replacing a file or symlink if needed.
+
+    Real GSI images are not a tidy tree: the same name shows up as a symlink in
+    one place and as a directory elsewhere (`system/etc` is the classic one, and
+    `vendor`/`product` are usually symlinks into `/system`). A naive
+    `mkdir(exist_ok=True)` then dies with FileExistsError, so collisions are
+    resolved instead of fatal.
+    """
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists() and not path.is_dir():
+        path.unlink()
+    path.mkdir(parents=True, exist_ok=True)
+
+
+def _force_file(path: Path) -> None:
+    """Make sure `path` is writable as a file (a directory there is removed)."""
+    if path.is_dir() and not path.is_symlink():
+        import shutil as _shutil
+        _shutil.rmtree(path)
+    elif path.is_symlink():
+        path.unlink()
+
+
 def ext4_extract(image: str | Path, tree: str | Path,
                  report: dict | None = None) -> int:
     """Extract an ext4 system image into `tree` without mount or debugfs.
@@ -488,15 +513,19 @@ def ext4_extract(image: str | Path, tree: str | Path,
                     report.setdefault("skipped", []).append(path)
                 continue
             try:
+                _force_dir(target.parent)
                 if inode["is_symlink"]:
                     link = fs.read_file(inode).decode("utf-8", "replace")
-                    target.parent.mkdir(parents=True, exist_ok=True)
                     if target.is_symlink() or target.exists():
-                        target.unlink()
+                        if target.is_dir() and not target.is_symlink():
+                            import shutil as _shutil
+                            _shutil.rmtree(target)
+                        else:
+                            target.unlink()
                     target.symlink_to(link)
                 else:
                     body = fs.read_file(inode)
-                    target.parent.mkdir(parents=True, exist_ok=True)
+                    _force_file(target)
                     with open(target, "wb") as fh:
                         fh.write(body)
                     if inode["mode"] & 0o111:

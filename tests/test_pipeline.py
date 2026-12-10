@@ -465,3 +465,46 @@ def test_unpack_detects_a_super_image(tmp_path):
 def test_looks_like_super_is_false_for_a_filesystem_image(tmp_path):
     image = _ext4_image(tmp_path, {"build.prop": b"a=1\n"})
     assert lp.looks_like_super(image) is False
+
+
+# --------------------------------------------------------------------------
+# kolaizje w prawdziwych drzewach GSI
+# --------------------------------------------------------------------------
+
+def test_ext4_extract_survives_name_collisions(tmp_path):
+    """Zgłoszone przez CI: `FileExistsError: File exists: 'work/system/etc'`.
+
+    Prawdziwe GSI mają ten sam wpis raz jako katalog, raz jako link/katalog
+    nadrzędny — ekstraktor musi to rozstrzygać, a nie przerywać.
+    """
+    src = tmp_path / "src"
+    (src / "etc" / "system").mkdir(parents=True)
+    (src / "etc" / "system" / "f.txt").write_text("x")
+    (src / "product" / "app").mkdir(parents=True)
+    (src / "vendor").symlink_to("/system/vendor")
+    image = tmp_path / "sys.img"
+    subprocess.run(["/sbin/mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096",
+                    "-O", "^metadata_csum,^64bit", "-d", str(src),
+                    str(image), "8000"], check=True, capture_output=True)
+
+    out = tmp_path / "out"
+    report: dict = {}
+    img.ext4_extract(image, out, report)
+    assert not report.get("errors"), report["errors"]
+    assert (out / "etc" / "system" / "f.txt").read_text() == "x"
+    assert (out / "vendor").is_symlink()
+
+
+def test_ext4_extract_replaces_a_file_with_a_needed_directory(tmp_path):
+    src = tmp_path / "src2"
+    (src / "etc").mkdir(parents=True)
+    (src / "etc" / "hosts").write_text("127.0.0.1 localhost\n")
+    image = tmp_path / "sys2.img"
+    subprocess.run(["/sbin/mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096",
+                    "-O", "^metadata_csum,^64bit", "-d", str(src),
+                    str(image), "8000"], check=True, capture_output=True)
+    out = tmp_path / "out2"
+    out.mkdir(parents=True)
+    (out / "etc").write_text("kolizja")           # plik tam, gdzie ma być katalog
+    img.ext4_extract(image, out, {})
+    assert (out / "etc" / "hosts").exists()
