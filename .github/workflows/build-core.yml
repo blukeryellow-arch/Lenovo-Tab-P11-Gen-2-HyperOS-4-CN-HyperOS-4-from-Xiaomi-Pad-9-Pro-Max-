@@ -222,8 +222,8 @@ jobs:
             git config user.email "ci@invalid"
             git add -f ci-last-failure.log
             git commit -q -m "CI: log nieudanej budowy ($GITHUB_RUN_ID)" || true
-            git push origin "HEAD:${GITHUB_REF_NAME}" \
-              || echo "push logu odrzucony (gałąź poszła dalej)"
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" >/dev/null 2>&1 || true
+            git push origin "HEAD:${GITHUB_REF_NAME}" || echo "push logu odrzucony"
           fi
           # przerywamy, ale krok ma zielony status: diagnoza jest już w nazwie
           exit 0
@@ -293,7 +293,10 @@ jobs:
           git commit -q -m "CI: wynik budowy $GITHUB_RUN_ID (obraz + raporty)" || true
           # push bywa odrzucony, gdy gałąź ruszyła w trakcie budowy — to nie
           # jest błąd budowy, więc krok nie może się na tym wywalić
-          git push origin "HEAD:${GITHUB_REF_NAME}" || echo "push raportu odrzucony (gałąź poszła dalej)"
+          # gałąź poszła dalej → najpierw dociągnij i przenieś swoją zmianę na
+          # wierzch (git pull --rebase przy konflikcie zwróci błąd, wtedy trudno)
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME}" >/dev/null 2>&1 || true
+          git push origin "HEAD:${GITHUB_REF_NAME}" || echo "push raportu odrzucony"
 
       - name: Artefakty (obraz)
         uses: actions/upload-artifact@v4
