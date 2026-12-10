@@ -170,7 +170,20 @@ jobs:
               work/overlay-flat.zip
             ARGS+=(--overlays work/overlay-out)
           fi
-          python -m kx "${ARGS[@]}"
+          # Logi Actions trafiają do blob storage, który bywa niedostępny dla
+          # agenta. Adnotacje (::error::) są w API, więc na nich opieramy
+          # diagnostykę: ostatnie linie błędu lądują jako annotations.
+          set -o pipefail
+          python -m kx "${ARGS[@]}" 2>&1 | tee work/build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            echo "budowa nie powiodła się (kod $rc) — ostatnie 40 linii:"
+            tail -n 40 work/build.log | while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              echo "::error::$line"
+            done
+            exit "$rc"
+          fi
 
       - name: Weryfikacja artefaktów
         run: python -m kx verify work/out || true
