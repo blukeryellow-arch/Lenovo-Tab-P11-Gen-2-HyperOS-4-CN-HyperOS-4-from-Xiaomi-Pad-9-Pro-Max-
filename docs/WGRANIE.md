@@ -1,7 +1,32 @@
 # Wgranie — krok po kroku (TB350FU)
 
 Wszystko poniżej zakłada **odblokowany bootloader** (bez tego nic nie zadziała)
-i Windows/Linux z `adb`/`fastboot` z platform-tools.
+i Windows/Linux z `adb`/`fastboot` z platform-tools. **Nie blokuj ponownie bootloadera**
+po wgraniu custom systemu.
+
+## 0. Pobierz i przygotuj obraz
+
+Pobierz z [GitHub Releases](https://github.com/blukeryellow-arch/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/releases/tag/tb350fu-aosp13-microg-48567815121)
+plik `system.img.xz`, `SHA256SUMS.download.txt` i `SHA256SUMS.txt`. W Windows
+zainstaluj 7-Zip; w Linux/macOS użyj `xz`.
+
+Linux/macOS:
+
+```bash
+sha256sum -c SHA256SUMS.download.txt
+xz -dk system.img.xz              # tworzy pełny system.img (~3.44 GB)
+sha256sum -c SHA256SUMS.txt       # musi zwrócić OK
+```
+
+Windows PowerShell: sprawdź hash `system.img.xz` według `SHA256SUMS.download.txt`,
+rozpakuj go 7-Zip do `system.img`, a następnie porównaj:
+
+```powershell
+Get-FileHash .\system.img -Algorithm SHA256
+```
+
+Hash `system.img` musi być równy wpisowi z `SHA256SUMS.txt`:
+`09727cb45094f1b83dbdbbfa955876ff9fb917cff9a3a3987d0dce292f9ebf66`.
 
 ## 1. Sprawdź, co masz
 
@@ -13,25 +38,40 @@ adb shell getprop ro.build.version.sdk   # ma być: 33 (stock)
 
 ## 2. Kopia zapasowa — obowiązkowo
 
+`fastboot -w` wykasuje wszystkie dane użytkownika. Skopiuj zdjęcia, pliki,
+notatki, komunikatory i kody odzyskiwania na komputer/chmurę. Przykładowo:
+
 ```bash
-adb shell settings get secure android_id            # zapisz
-adb backup -apk -shared -all -f tablet.ab           # stare, ale lepsze niż nic
-adb pull /sdcard/Download                            # swoje pliki
+adb pull /sdcard/DCIM ./TB350FU-backup/DCIM
+adb pull /sdcard/Pictures ./TB350FU-backup/Pictures
+adb pull /sdcard/Download ./TB350FU-backup/Download
+adb pull /sdcard/Documents ./TB350FU-backup/Documents
 ```
 
-Obrazy partycji Lenovo (na wypadek powrotu) ściągnij z LMSA / Rescue and Smart
-Assistant **zanim** cokolwiek wgrasz.
+`adb backup` jest przestarzałe i na Androidzie 13 nie gwarantuje kopii danych
+aplikacji — nie traktuj go jako pełnego backupu. Dla aplikacji użyj ich własnego
+eksportu/kopii chmurowej. Obrazy partycji Lenovo (na wypadek powrotu) ściągnij
+przez LMSA / Rescue and Smart Assistant **zanim** cokolwiek wgrasz.
 
-## 3. vbmeta — wyłączenie weryfikacji (raz)
+## 3. vbmeta — wyłączenie weryfikacji (raz, pomiń jeśli już zrobione)
 
 Masz gotowe pliki: `vbmeta-FLAGS3-TB350FU_S130714.zip` (w Drive).
-To Twój stockowy vbmeta z `flags=3` na offsecie 120.
+To Twój stockowy vbmeta z `flags=3` na offsecie 120. Używaj ich tylko wtedy,
+gdy fingerprint stocka odpowiada `S130714_250118_ROW`; nie bierz vbmeta z innego
+modelu/wersji. Rozpakuj ZIP. Z działającego Androida wejdź do bootloadera,
+sprawdź połączenie i wgraj te trzy pliki (to nie jest FastbootD):
 
 ```bash
+adb reboot bootloader
+fastboot devices
 fastboot flash vbmeta        vbmeta-FLAGS3/vbmeta.img
 fastboot flash vbmeta_system vbmeta-FLAGS3/vbmeta_system.img
 fastboot flash vbmeta_vendor vbmeta-FLAGS3/vbmeta_vendor.img
+fastboot reboot fastboot              # przejście do FastbootD
 ```
+
+Jeśli bootloader zgłosi `partition not found` dla któregoś pliku, **zatrzymaj się**
+i zapisz komunikat — nie próbuj zastępować go innym vbmeta.
 
 Kontrola (opcjonalna, bez tego można żyć):
 
@@ -49,26 +89,37 @@ python3 -m kx avb vbmeta-FLAGS3/vbmeta.img
 Procedura jest **zgodna z dokumentacją Google** (GSI) i z realiami dynamicznych
 partycji: `erase` → `flash` → `-w` → reboot.
 
-### 4.0. Sprawdź slot — zanim cokolwiek skasujesz
+### 4.0. Sprawdź tryb i slot — zanim cokolwiek skasujesz
 
 ```bash
-adb reboot fastboot                  # FastbootD, NIE bootloader
-fastboot getvar current-slot         # u Ciebie: a
+adb reboot fastboot                  # wejście do FastbootD, nie bootloadera
+fastboot devices                     # urządzenie musi być widoczne
+fastboot getvar is-userspace          # powinno zwrócić yes (FastbootD)
+fastboot getvar current-slot         # dla tego poradnika oczekujemy a
 fastboot getvar all 2>&1 | grep -E "is-logical|partition-size:system|partition-size:product"
 ```
 
-Wszystko poniżej pisz z sufiksem **aktywnego slotu** (`_a` u Ciebie). Nazwy bez
-sufiksu (`product`, `system_ext`) są na nowszych fastbootd **cicho ignorowane**:
-dostajesz `OKAY`, a miejsce się nie zwalnia. To najczęstsza pułapka.
+Profil urządzenia i rozmiar obrazu są dla slotu `_a`. **Jeśli slot nie jest `a`,
+przerwij i dopytaj — nie wpisuj na ślepo komend z `_a`.** Używaj nazw logicznych
+z sufiksem aktywnego slotu (tu `system_a`). Na tym fastbootd alias bez sufiksu
+może wskazać nie to, czego oczekujesz; nie uznawaj samego `OKAY` za potwierdzenie,
+że zapisano właściwy slot.
 
-### 4a. Gdy obraz mieści się w obecnym `system_a` (3 437 420 544 B)
+### 4a. Ten obraz mieści się w obecnym `system_a` (dokładnie 3 437 420 544 B)
+
+Nie usuwaj `product_a` i nie zmieniaj rozmiaru partycji dla tego buildu.
+W FastbootD, po potwierdzeniu slotu `a`:
 
 ```bash
-fastboot erase system
-fastboot flash system system.img
-fastboot -w                          # stary /data = bootloop, to nie jest opcjonalne
+fastboot erase system_a
+fastboot flash system_a system.img
+fastboot -w                          # kasuje dane użytkownika; wymagane przy zmianie ROM-u
 fastboot reboot
 ```
+
+`fastboot flash` powinien zakończyć się `OKAY`. Jeśli pojawi się błąd rozmiaru,
+partycji lub slotu, **zatrzymaj się** — nie wykonuj sekcji 4b/4c ani nie kasuj
+`product_a`; zapisz pełny komunikat i sprawdź go przed dalszymi zmianami.
 
 ### 4b. Gdy fastboot mówi `Not enough space to resize partition`
 
@@ -78,8 +129,8 @@ kasując `product` w aktywnym slocie (u Ciebie `product_a` = 2,48 GB).
 ```bash
 fastboot getvar all 2>&1 | grep "is-logical"     # nazwy z sufiksem!
 fastboot delete-logical-partition product_a      # zwalnia ~2,48 GB w grupie main_a
-fastboot erase system
-fastboot flash system system.img
+fastboot erase system_a
+fastboot flash system_a system.img
 fastboot -w
 fastboot reboot
 ```
@@ -102,7 +153,7 @@ W grupie `main_a` jest 2,79 GB wolnego, więc można powiększyć sam `system`:
 ```bash
 fastboot delete-logical-partition system_a
 fastboot create-logical-partition system_a 3437420544     # dokładnie rozmiar obrazu
-fastboot flash system system.img
+fastboot flash system_a system.img
 fastboot -w
 fastboot reboot
 ```
