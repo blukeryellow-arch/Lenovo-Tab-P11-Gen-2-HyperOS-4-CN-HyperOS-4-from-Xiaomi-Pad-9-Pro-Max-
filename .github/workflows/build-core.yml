@@ -222,7 +222,8 @@ jobs:
             git config user.email "ci@invalid"
             git add -f ci-last-failure.log
             git commit -q -m "CI: log nieudanej budowy ($GITHUB_RUN_ID)" || true
-            git push || echo "push logu nie wyszedł (brak uprawnień) — trudno"
+            git push origin "HEAD:${GITHUB_REF_NAME}" \
+              || echo "push logu odrzucony (gałąź poszła dalej)"
           fi
           # przerywamy, ale krok ma zielony status: diagnoza jest już w nazwie
           exit 0
@@ -250,6 +251,9 @@ jobs:
 
       - name: Opublikuj raport w repo (kanał odczytu niezależny od blob storage)
         if: success()
+        # publikacja raportu NIE jest częścią budowy: jej porażka nie zmienia
+        # wyniku (obraz i tak jest w artefaktach)
+        continue-on-error: true
         run: |
           # Artefakty Actions leżą w blob storage; agent nie ma do nich dostępu.
           # Dlatego podsumowanie + log lądują w repo commitem — tam da się je
@@ -287,7 +291,9 @@ jobs:
           git config user.email "ci@invalid"
           git add -f ci-builds/LAST-BUILD.md ci-builds/LAST-BUILD.log
           git commit -q -m "CI: wynik budowy $GITHUB_RUN_ID (obraz + raporty)" || true
-          git push || echo "push raportu nie wyszedł"
+          # push bywa odrzucony, gdy gałąź ruszyła w trakcie budowy — to nie
+          # jest błąd budowy, więc krok nie może się na tym wywalić
+          git push origin "HEAD:${GITHUB_REF_NAME}" || echo "push raportu odrzucony (gałąź poszła dalej)"
 
       - name: Artefakty (obraz)
         uses: actions/upload-artifact@v4
