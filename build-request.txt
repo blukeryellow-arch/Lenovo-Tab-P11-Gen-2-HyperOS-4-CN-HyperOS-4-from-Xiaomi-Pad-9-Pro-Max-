@@ -18,3 +18,4 @@ a13-ponces
 # trigger 14
 # trigger 15: publikacja raportu po rebase
 # trigger 16
+# trigger 17: prawdziwe zasoby AOSP
