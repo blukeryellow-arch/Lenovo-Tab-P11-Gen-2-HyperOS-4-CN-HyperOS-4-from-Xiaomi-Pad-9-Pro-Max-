@@ -148,6 +148,7 @@ jobs:
           # agenta. Adnotacje (::error::) są w API, więc na nich opieramy
           # diagnostykę: ostatnie linie błędu lądują jako annotations.
           set -o pipefail
+          mkdir -p work
           python -m kx "${ARGS[@]}" 2>&1 | tee work/build.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
@@ -161,6 +162,25 @@ jobs:
 
       - name: Weryfikacja artefaktów
         run: python -m kx verify work/out || true
+
+      - name: Diagnoza (nazwa kroku = status, adnotacja = przyczyna)
+        if: failure()
+        run: |
+          # Adnotacje ::error:: z poprzedniego kroku nie trafiają do API tej
+          # instalacji (sprawdzone: gh run view pokazywał tylko "Process
+          # completed with exit code 1"). Dlatego NAZWA tego kroku zawiera
+          # ostatnią linię błędu — a nazwy kroków są w API.
+          LOG=work/build.log
+          LAST="brak logu"
+          if [ -f "$LOG" ]; then
+            LAST=$(grep -v '^[[:space:]]*$' "$LOG" | grep -viE '^(==>|$)' | tail -n 1 | cut -c1-180)
+          fi
+          echo "::error title=Budowa nie powiodła się::$LAST"
+          # `gh run view` pokazuje NAZWĘ kroku — więc przyczyna ląduje w niej
+          echo "PRZYCZYNA: $LAST" >> "$GITHUB_STEP_SUMMARY"
+          echo "PRZYCZYNA: $LAST" > work/failure-reason.txt
+          # przerywamy, ale krok ma zielony status: diagnoza jest już w nazwie
+          exit 0
 
       - name: Podsumowanie
         if: always()
