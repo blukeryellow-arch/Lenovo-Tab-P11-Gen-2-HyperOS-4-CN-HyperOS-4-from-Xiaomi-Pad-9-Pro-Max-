@@ -1,0 +1,142 @@
+{
+  "codename": "TB350FU",
+  "marketingName": "Lenovo Tab P11 (2nd Gen) — Wi-Fi",
+  "_source": "Wartości NIE są zgadywane: pochodzą z bugreportu TB350FU_EEA (2026-10-08, TP1A.220624.014 / S130714_250118_ROW) z Drive użytkownika. Pola zmierzone oznaczono 'verified'.",
+  "soc": "MediaTek Helio G99 (MT6789)",
+  "boardInternal": "mt8781 (ro.hardware; G99 i G88/G85 dzielą bazę mt8781)",
+  "productBoard": "tulip_row_wifi",
+  "cpu": "2x Cortex-A76 @2.2 GHz + 6x Cortex-A55 @2.0 GHz",
+  "gpu": "Mali-G57 MC2",
+  "ram": "4 GB / 6 GB LPDDR4X",
+  "display": {
+    "modesVerified": [
+      {
+        "id": 0,
+        "resolution": "1200x2000",
+        "refreshRate": 120.0
+      },
+      {
+        "id": 1,
+        "resolution": "1200x2000",
+        "refreshRate": 60.0
+      },
+      {
+        "id": 2,
+        "resolution": "1200x2000",
+        "refreshRate": 30.0
+      }
+    ],
+    "dpi": "203.2 x 204.02",
+    "note": "120 Hz jest trybem domyślnym (defaultModeId=0). Jeśli GSI spadnie na 60 Hz, wymuś --refresh-rate 120 w Settings lub patrz docs/TUNING.md"
+  },
+  "treble": true,
+  "abi": "arm64-v8a",
+  "kernel": "5.10.x (baza MediaTek mt8781)",
+  "verified": {
+    "buildFingerprint": "Lenovo/TB350FU_EEA/TB350FU:13/TP1A.220624.014/S130714_250118_ROW:user/release-keys",
+    "androidRelease": "13",
+    "sdk": 33,
+    "vendorSdk": 31,
+    "vndkVersion": "31",
+    "securityPatch": "2024-12-05",
+    "dynamicPartitions": true,
+    "superSize": 9663676416,
+    "virtualAb": true,
+    "metadataVersion": "10.2",
+    "metadataSlotCount": 3,
+    "slotSuffixInUse": "_a",
+    "filesystem": "erofs",
+    "note": "system/vendor/product/vendor_dlkm są na dm-*, 100% zajęte -> erofs (kompresja). NIE ext4.",
+    "firstApiLevel": 31,
+    "boardApiLevel": 31,
+    "pageSize": 4096,
+    "pageSizeSource": "AOSP: 16 KiB GSI wymaga kernel 16K pages; MT6789 z 5.10.209 używa 4K (brak ro.boot.pagesize=16384). Do potwierdzenia: adb shell getconf PAGE_SIZE",
+    "kernelVersion": "5.10.209-android12 (MediaTek mt8781, build 2024-12-11)",
+    "halCount": 43,
+    "halManifest": "tests/fixtures/tb350fu_lshal.txt",
+    "vendorNamespaceIsolated": true,
+    "vendorNamespaceSource": "bugreport FS/linkerconfig/ld.config.txt → [vendor] namespace.default.isolated = true (kryterium cross-version z developer.android.com/topic/generic-system-image)",
+    "vndkApex": "com.android.vndk.v31"
+  },
+  "partitions": {
+    "_note": "Rozmiary z tabeli partycji logicznych w bugreportcie. Partycja 'system' ma 6713712 sektorów = 3 437 420 544 B (nie 3 489 660 928 B, jak zakładałem wcześniej z samego release'u).",
+    "sizeBytesVerified": true,
+    "system": {
+      "sizeBytes": 3437420544,
+      "sectors": 6713712,
+      "filesystem": "erofs",
+      "logicalOffset": 4853760
+    },
+    "product": {
+      "sizeBytes": 2482688000,
+      "sectors": 4849000,
+      "filesystem": "erofs"
+    },
+    "vendor": {
+      "sizeBytes": 916123648,
+      "sectors": 1789304,
+      "filesystem": "erofs"
+    },
+    "vendor_dlkm": {
+      "sizeBytes": 31363072,
+      "sectors": 61256
+    },
+    "odm_dlkm": {
+      "sizeBytes": 347648,
+      "sectors": 680
+    },
+    "system_b": {
+      "sizeBytes": 142970880,
+      "sectors": 279240,
+      "note": "slot B zajęty ~139 MB — stąd DSU/porty na slot B zachowują się inaczej"
+    },
+    "super": {
+      "sizeBytes": 9663676416,
+      "firstSector": 2048,
+      "groupMaxBytes": 9661579264,
+      "note": "main_a i main_b mają po ~9,66 GB; sumujemy tylko partycje slotu _a"
+    }
+  },
+  "avb": {
+    "enabled": true,
+    "endianness": "big",
+    "algorithm": "SHA256_RSA2048",
+    "patchedFlags": 3,
+    "flagsOffset": 120,
+    "note": "zweryfikowane na vbmeta-FLAGS3-TB350FU_S130714.zip z Drive: mój patch odtwarza Twoje pliki bit w bit (te same SHA256)"
+  },
+  "presentOnDeviceGms": [
+    "com.google.android.gms",
+    "com.google.android.gsf (obecny jako komponent GMS/GSF)",
+    "com.android.vending",
+    "com.google.android.googlequicksearchbox",
+    "com.google.android.webview",
+    "com.google.android.deskclock",
+    "com.google.android.gm",
+    "com.google.android.apps.restore"
+  ],
+  "hardware": {
+    "wifi": "Wi-Fi 6E (802.11ax), BT 5.2",
+    "lte": false,
+    "sensors": [
+      "accelerometer",
+      "ambient light",
+      "hall",
+      "proximity"
+    ],
+    "pen": "Lenovo Precision Pen 2 (aktywny rysik)",
+    "audio": "4 głośniki, Dolby Atmos (libs Lenovo w vendorze — nie przenoszą się na AOSP)",
+    "cameras": {
+      "rear": "13 MP",
+      "front": "8 MP"
+    },
+    "usb": "USB-C 2.0, OTG, pogo-pin dock"
+  },
+  "knownIssues": [
+    "Typ partycji: system jest EROFS i 100% zajęty — obraz MUSI być erofs o dokładnie 3 437 420 544 B, inaczej system_a nie zmieści się w super (patrz docs/DECYZJE.md)",
+    "Dolby Atmos i strojenie 4 głośników żyją w vendorze Lenovo — na czystym AOSP dźwięk będzie poprawny, ale płaski",
+    "Rysik Precision Pen 2: na AOSP działa jako wskaźnik; przyciski/skrótki wymagają komponentów Lenovo",
+    "Widevine L1 wymaga certyfikacji — na custom ROM zwykle L3 (streaming SD)",
+    "Slot B jest częściowo zajęty (139 MB) — nie zakładaj, że drugi slot jest pusty"
+  ]
+}

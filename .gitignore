@@ -1,0 +1,14 @@
+# build outputs
+work/
+out/
+*.img
+*.zip
+!tests/fixtures/*.zip
+# python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+# local
+google_drive/
+.removed/
