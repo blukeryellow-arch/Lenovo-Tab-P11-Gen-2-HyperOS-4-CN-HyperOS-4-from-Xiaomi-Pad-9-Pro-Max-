@@ -2,3 +2,4 @@
 # Pierwsza niepusta linia = źródło GSI (nazwa z `kx gsi --sources 33`, `ci:<build>` albo URL).
 # Puste = domyślnie a13-ponces (AOSP android-13.0.0_r82, wariant vanilla, bez GMS).
 a13-ponces
+# trigger: poprawka warunku (nowy plik -> head_commit.added)

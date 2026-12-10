@@ -51,7 +51,11 @@ jobs:
     needs: test
     # `workflow_dispatch` wymaga uprawnień, których token integracji nie ma,
     # dlatego drugą drogą jest commit do `build-request.txt`.
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.modified, 'build-request.txt'))
+    # nowy plik ląduje w head_commit.added, zmieniony w .modified — sprawdzamy całość
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+       contains(toJSON(github.event.head_commit), 'build-request.txt'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
