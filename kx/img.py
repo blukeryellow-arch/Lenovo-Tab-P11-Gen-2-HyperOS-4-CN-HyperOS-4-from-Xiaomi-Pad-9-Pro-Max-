@@ -513,7 +513,19 @@ def ext4_extract(image: str | Path, tree: str | Path,
                     report.setdefault("skipped", []).append(path)
                 continue
             try:
-                _force_dir(target.parent)
+                try:
+                    _force_dir(target.parent)
+                except OSError:
+                    # ostatnia deska ratunku: usuń kolidujący wpis i spróbuj raz
+                    # jeszcze. Prawdziwe drzewa GSI mają nazwy użyte i jako
+                    # katalog, i jako link do /system, więc "nie da się" bywa
+                    # tylko kwestią kolejności.
+                    import shutil as _shutil
+                    if target.parent.is_symlink() or target.parent.is_file():
+                        target.parent.unlink()
+                    elif target.parent.is_dir():
+                        _shutil.rmtree(target.parent, ignore_errors=True)
+                    _force_dir(target.parent)
                 if inode["is_symlink"]:
                     link = fs.read_file(inode).decode("utf-8", "replace")
                     if target.is_symlink() or target.exists():
@@ -530,9 +542,12 @@ def ext4_extract(image: str | Path, tree: str | Path,
                         fh.write(body)
                     if inode["mode"] & 0o111:
                         target.chmod(0o755)
-            except (Ext4Error, OSError) as exc:
+            except (Ext4Error, OSError, RuntimeError, ValueError) as exc:
+                # Jeden dziwny wpis nie może wywalić całej budowy — trafia do
+                # raportu razem z typem wyjątku, żeby było widać, co to było.
                 if report is not None:
-                    report.setdefault("errors", []).append(f"{path}: {exc}")
+                    report.setdefault("errors", []).append(
+                        f"{path}: {type(exc).__name__}: {exc}")
                 continue
             count += 1
     if report is not None:

@@ -47,6 +47,14 @@ jobs:
           python -m pip install --quiet pytest
           python -m kx doctor
 
+      - name: Zależności (debugfs na wypadek, gdy czytnik Pythona odmówi)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq e2fsprogs
+
+      - name: Wersja kodu (dowód, co biegło)
+        run: |
+          python -c "import kx; print('kx', kx.__version__)"
+          sha256sum kx/img.py kx/pipeline.py | sed 's/^/sha256 /'
+
       - name: Sprawdź profil urządzenia
         run: |
           python - <<'PY'
@@ -152,11 +160,12 @@ jobs:
           python -m kx "${ARGS[@]}" 2>&1 | tee work/build.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            echo "budowa nie powiodła się (kod $rc) — ostatnie 40 linii:"
-            tail -n 40 work/build.log | while IFS= read -r line; do
-              line=${line//'%'/'%25'}
-              echo "::error::$line"
-            done
+            # GitHub trzyma tylko kilka adnotacji na krok, a każdą nową linię
+            # liczy osobno — dlatego cały ogon logu idzie jako JEDNA linia.
+            REASON=$(tail -n 25 work/build.log | tr '\n' '|' | tr -s ' ' | cut -c1-1800)
+            REASON=${REASON//'%'/'%25'}
+            echo "::error title=Budowa nie powiodła się::$REASON"
+            echo "$REASON" > work/failure-reason.txt
             exit "$rc"
           fi
 
