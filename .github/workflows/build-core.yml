@@ -131,6 +131,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # Cały krok (także błędy powłoki i aapt2) ląduje w work/build.log —
+          # poprzednio log nie powstawał, gdy krok padał przed pythonem.
+          mkdir -p work
+          exec > >(tee work/build.log) 2>&1
           # GSI jest już pobrane i zwalidowane w kroku "Pobierz GSI" — używamy pliku,
           # żeby nie ściągać ~1.5 GB drugi raz i nie ryzykować innej bajtowo kopii.
           BASE=$(ls work/theme-in/base.zip work/theme-in/*.xz work/theme-in/*.img 2>/dev/null | head -1)
@@ -145,18 +149,25 @@ jobs:
             ARGS+=(--assets-from work/theme-in/a17.zip)
           fi
           # nakładki RRO: źródła -> aapt2 -> overlay/
-          if command -v aapt2 >/dev/null; then
-            python - <<'PY'
+          if command -v aapt2 >/dev/null && [ -f "$ANDROID_HOME/platforms/android-33/android.jar" ]; then
+            # Nakładki są dodatkiem, nie warunkiem budowy: gdy aapt2 odmówi,
+            # lecimy dalej bez nich (kolory zostaną z Android 13).
+            if python - <<'PY'
           from kx import theme
           theme.write_overlay_sources("work/overlay-src")
           PY
-            aapt2 compile --dir work/overlay-src/res -o work/overlay-flat.zip
-            mkdir -p work/overlay-out
-            aapt2 link -o work/overlay-out/MysticalAosp17.apk \
-              -I "$ANDROID_HOME/platforms/android-33/android.jar" \
-              --manifest work/overlay-src/AndroidManifest.xml \
-              work/overlay-flat.zip
-            ARGS+=(--overlays work/overlay-out)
+               aapt2 compile --dir work/overlay-src/res -o work/overlay-flat.zip &&
+               mkdir -p work/overlay-out &&
+               aapt2 link -o work/overlay-out/MysticalAosp17.apk \
+                 -I "$ANDROID_HOME/platforms/android-33/android.jar" \
+                 --manifest work/overlay-src/AndroidManifest.xml \
+                 work/overlay-flat.zip; then
+              ARGS+=(--overlays work/overlay-out)
+            else
+              echo "nakładki RRO pominięte: aapt2 nie zbudował APK"
+            fi
+          else
+            echo "nakładki RRO pominięte: brak aapt2 albo android.jar API 33"
           fi
           # Logi Actions trafiają do blob storage, który bywa niedostępny dla
           # agenta. Adnotacje (::error::) są w API, więc na nich opieramy
@@ -166,8 +177,8 @@ jobs:
           # `run:` jest uruchamiane z `bash -e`, więc nieudany pipeline ubija
           # skrypt, zanim dojdziemy do obsługi błędu. Stąd jawne `set +e`.
           set +e
-          python -m kx "${ARGS[@]}" 2>&1 | tee work/build.log
-          rc=${PIPESTATUS[0]}
+          python -m kx "${ARGS[@]}"
+          rc=$?
           set -e
           if [ "$rc" -ne 0 ]; then
             # GitHub trzyma tylko kilka adnotacji na krok, a każdą nową linię
