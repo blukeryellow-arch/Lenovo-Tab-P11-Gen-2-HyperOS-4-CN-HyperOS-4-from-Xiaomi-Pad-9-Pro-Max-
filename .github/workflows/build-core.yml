@@ -221,7 +221,6 @@ jobs:
         run: |
           set -euo pipefail
           test -s work/out/system.img
-          test -s work/out/vbmeta_flags3.img
           echo "Dysk przed sprzątaniem:"; df -h .
           du -sh work/* 2>/dev/null | sort -h | tail -12 || true
           # Po zbudowaniu obrazu staging nie jest już potrzebny. Usuwamy go,
@@ -233,16 +232,23 @@ jobs:
           # Części po 1.8 mld bajtów zostają poniżej limitu.
           split --bytes=1800000000 --numeric-suffixes=0 --suffix-length=2 \
             work/out/system.img work/release/system.img.part-
-          cp work/out/vbmeta_flags3.img work/release/
           cp work/out/SHA256SUMS.txt work/release/
-          (cd work/release && sha256sum system.img.part-* vbmeta_flags3.img > SHA256SUMS.parts.txt)
+          if [ -s work/out/vbmeta_flags3.img ]; then
+            cp work/out/vbmeta_flags3.img work/release/
+          fi
+          (
+            cd work/release
+            HASH_INPUT=(system.img.part-*)
+            if [ -s vbmeta_flags3.img ]; then HASH_INPUT+=(vbmeta_flags3.img); fi
+            sha256sum "${HASH_INPUT[@]}" > SHA256SUMS.parts.txt
+          )
           {
             echo "MysticalOS AOSP 13 / API 33 + microG dla Lenovo TB350FU (Wi-Fi)."
             echo
             echo "Pobierz wszystkie pliki system.img.part-00, system.img.part-01, ... do jednego katalogu."
             echo "Linux/macOS: cat system.img.part-* > system.img"
             echo "Następnie porównaj system.img z SHA256SUMS.txt (SHA-256 obrazu pełnego)."
-            echo "SHA256SUMS.parts.txt weryfikuje pobrane części i vbmeta_flags3.img."
+            echo "SHA256SUMS.parts.txt weryfikuje pobrane części i opcjonalny vbmeta_flags3.img, jeśli został dołączony."
             echo "Obraz nie był testowany przez flashowanie na tablecie."
           } > work/release/README-POBIERANIE.txt
           ls -lh work/release
@@ -254,12 +260,10 @@ jobs:
         run: |
           set -euo pipefail
           TAG="tb350fu-aosp13-microg-${GITHUB_RUN_ID}"
-          gh release create "$TAG" \
-            work/release/system.img.part-* \
-            work/release/vbmeta_flags3.img \
-            work/release/SHA256SUMS.txt \
-            work/release/SHA256SUMS.parts.txt \
-            work/release/README-POBIERANIE.txt \
+          ASSETS=(work/release/system.img.part-*)
+          ASSETS+=(work/release/SHA256SUMS.txt work/release/SHA256SUMS.parts.txt work/release/README-POBIERANIE.txt)
+          if [ -s work/release/vbmeta_flags3.img ]; then ASSETS+=(work/release/vbmeta_flags3.img); fi
+          gh release create "$TAG" "${ASSETS[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "MysticalOS AOSP 13 / TB350FU — build ${GITHUB_RUN_ID}" \

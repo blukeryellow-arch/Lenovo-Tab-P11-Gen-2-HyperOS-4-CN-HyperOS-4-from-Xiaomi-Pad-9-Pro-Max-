@@ -8,8 +8,10 @@ blob storage). Każda część obrazu ma mniej niż 2 GB, limit pojedynczego ass
 ## Składanie
 
 1. Otwórz GitHub → **Releases** w repo i wybierz najnowszy `tb350fu-aosp13-microg-*`.
-2. Pobierz wszystkie `system.img.part-*`, `SHA256SUMS.txt`,
-   `SHA256SUMS.parts.txt` i `vbmeta_flags3.img` do jednego katalogu.
+2. Pobierz wszystkie `system.img.part-*`, `SHA256SUMS.txt` i
+   `SHA256SUMS.parts.txt` do jednego katalogu. `vbmeta_flags3.img` może być
+   dołączony, jeśli build miał wejściowy vbmeta stock; jeśli go nie ma, użyj
+   swojego pliku vbmeta z flags=3 — build nie fabrykuje kluczy ani vbmeta.
 3. Zweryfikuj części (Linux/macOS): `sha256sum -c SHA256SUMS.parts.txt`.
 4. Połącz je w kolejności leksykograficznej:
 
