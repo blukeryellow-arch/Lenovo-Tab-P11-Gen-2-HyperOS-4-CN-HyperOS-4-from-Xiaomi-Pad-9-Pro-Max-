@@ -222,6 +222,12 @@ jobs:
           set -euo pipefail
           test -s work/out/system.img
           test -s work/out/vbmeta_flags3.img
+          echo "Dysk przed sprzątaniem:"; df -h .
+          du -sh work/* 2>/dev/null | sort -h | tail -12 || true
+          # Po zbudowaniu obrazu staging nie jest już potrzebny. Usuwamy go,
+          # żeby zrobić miejsce na części; raporty/out/build.log zostają.
+          rm -rf work/gsi work/system work/input work/cache work/theme-in
+          echo "Dysk po sprzątaniu:"; df -h .
           mkdir -p work/release
           # GitHub Release odrzuca pojedyncze pliki większe niż 2 GB.
           # Części po 1.8 mld bajtów zostają poniżej limitu.
