@@ -9,6 +9,9 @@ on:
     paths:
       - "build-request.txt"
 
+permissions:
+  contents: write   # commit z logiem nieudanej budowy (kanał diagnostyki)
+
 jobs:
   request:
     uses: ./.github/workflows/build-core.yml

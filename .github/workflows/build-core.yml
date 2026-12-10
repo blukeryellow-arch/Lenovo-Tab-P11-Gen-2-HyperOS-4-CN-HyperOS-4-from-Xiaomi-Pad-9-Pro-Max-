@@ -31,8 +31,6 @@ jobs:
   build:
     name: Budowa obrazu
     runs-on: ubuntu-latest
-    permissions:
-      contents: write   # commit z logiem nieudanej budowy (kanał diagnostyki)
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
