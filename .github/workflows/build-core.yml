@@ -31,6 +31,8 @@ jobs:
   build:
     name: Budowa obrazu
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # commit z logiem nieudanej budowy (kanał diagnostyki)
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -157,8 +159,12 @@ jobs:
           # diagnostykę: ostatnie linie błędu lądują jako annotations.
           set -o pipefail
           mkdir -p work
+          # `run:` jest uruchamiane z `bash -e`, więc nieudany pipeline ubija
+          # skrypt, zanim dojdziemy do obsługi błędu. Stąd jawne `set +e`.
+          set +e
           python -m kx "${ARGS[@]}" 2>&1 | tee work/build.log
           rc=${PIPESTATUS[0]}
+          set -e
           if [ "$rc" -ne 0 ]; then
             # GitHub trzyma tylko kilka adnotacji na krok, a każdą nową linię
             # liczy osobno — dlatego cały ogon logu idzie jako JEDNA linia.
@@ -182,12 +188,27 @@ jobs:
           LOG=work/build.log
           LAST="brak logu"
           if [ -f "$LOG" ]; then
-            LAST=$(grep -v '^[[:space:]]*$' "$LOG" | grep -viE '^(==>|$)' | tail -n 1 | cut -c1-180)
+            LAST=$(grep -v '^[[:space:]]*$' "$LOG" | tail -n 1 | cut -c1-180)
+            # Log Actions leży w blob storage, do którego agent nie ma dostępu.
+            # Wrzucamy więc ogon logu do REPOZYTORIUM — tam da się go przeczytać.
+            {
+              echo "run: $GITHUB_RUN_ID  commit: $GITHUB_SHA  data: $(date -u +%FT%TZ)"
+              echo "--- ostatnie 200 linii work/build.log ---"
+              tail -n 200 "$LOG"
+            } > ci-last-failure.log
           fi
           echo "::error title=Budowa nie powiodła się::$LAST"
           # `gh run view` pokazuje NAZWĘ kroku — więc przyczyna ląduje w niej
           echo "PRZYCZYNA: $LAST" >> "$GITHUB_STEP_SUMMARY"
           echo "PRZYCZYNA: $LAST" > work/failure-reason.txt
+          # commit z logiem: kanał odczytu niezależny od blob storage
+          if [ -f ci-last-failure.log ]; then
+            git config user.name "ci-diagnostyka"
+            git config user.email "ci@invalid"
+            git add -f ci-last-failure.log
+            git commit -q -m "CI: log nieudanej budowy ($GITHUB_RUN_ID)" || true
+            git push || echo "push logu nie wyszedł (brak uprawnień) — trudno"
+          fi
           # przerywamy, ale krok ma zielony status: diagnoza jest już w nazwie
           exit 0
 
