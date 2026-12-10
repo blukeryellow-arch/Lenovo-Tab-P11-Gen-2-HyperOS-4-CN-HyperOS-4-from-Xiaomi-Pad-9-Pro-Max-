@@ -1,0 +1,64 @@
+run: 48535396644  commit: 0dfefbcdcf1b4d9e1241ee89a3f8b2f21e8d3263  data: 2026-12-10T11:27:34Z
+--- ostatnie 200 linii work/build.log ---
+[1;36m==>[0m profil: TB350FU (MediaTek Helio G99 (MT6789)), system 3.20 GiB
+  budżet: 3.20 GiB mieści się w obecnym system_a (3.20 GiB); wolne w grupie main_a: 2.60 GiB
+[1;36m==>[0m fetch: pobieranie GSI
+  [1;32mok[0m  używam lokalnego aosp-arm64-ab-vanilla-13.0-20230919.img (1.80 GiB)
+aosp-arm64-ab-vanilla-13.0-20230919.img
+  API 33 (Android 13), build TQ3C.230901.001.B1
+  fingerprint: None
+  patch bezpieczeństwa: 2023-09-01
+  GMS: nie (dobrze)
+  bootanimacja w obrazie: nie
+  czcionka: Roboto-Regular.ttf
+  [1;32mok[0m  baza zgodna: API 33 (Android 13), bez GMS
+[1;36m==>[0m unpack: rozpakowanie GSI
+  [1;32mok[0m  system: 1.80 GiB
+[1;36m==>[0m tree: montowanie system.img
+brak mount (bez przywilejów) — wypakowuję bez montowania
+  [1;32mok[0m  ext4 czytany w Pythonie: 6,827 plików, bez mount i debugfs
+  [1;32mok[0m  6,826 plików wypakowanych
+[1;36m==>[0m debloat: usuwanie GMS i telemetrii
+aplikacje usunięte: 0 (0 B)
+[1;36m==>[0m microg: instalacja GmsCore + GsfProxy + FakeStore
+[1;36m==>[0m pobieram com.google.android.gms-252432036-hw.apk (v0.3.18.252432) z microg/GmsCore
+  [1;32mok[0m  GmsCore.apk 91.02 MiB sha256=6707c9e124bd81c0…
+[1;36m==>[0m pobieram GsfProxy.apk (v0.1.0) z microg/GsfProxy
+  [1;32mok[0m  GsfProxy.apk 21.36 KiB sha256=86891b174301f06a…
+[1;36m==>[0m pobieram com.android.vending-83700037.apk (v0.2.1) z microg/FakeStore
+  [1;32mok[0m  FakeStore.apk 139.00 KiB sha256=ab3e5396956a80a1…
+microG:
+  com.google.android.gms     0.3.18.252432-hw     minSdk=19 uprawnień=60
+  com.google.android.gsf     v0.1.0               minSdk=10 uprawnień=2
+  com.android.vending        0.2.1                minSdk=9 uprawnień=2
+  [1;31mxx [0m nieoczekiwany błąd:
+Traceback (most recent call last):
+  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/pathlib.py", line 1116, in mkdir
+    os.mkdir(self, mode)
+FileNotFoundError: [Errno 2] No such file or directory: 'work/system/etc/permissions'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/runner/work/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/kx/cli.py", line 144, in main
+    return _dispatch(args)
+           ^^^^^^^^^^^^^^^
+  File "/home/runner/work/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/kx/cli.py", line 261, in _dispatch
+    summary = pipeline.run(plan, stages)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/kx/pipeline.py", line 720, in run
+    summary["stages"]["microg"] = stage_microg(plan, tree, device)
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/kx/pipeline.py", line 378, in stage_microg
+    installed = microg.install(packages, tree, device_sdk=device_sdk,
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/kx/microg.py", line 225, in install
+    perms_dir = util.ensure_dir(system_root / "etc" / "permissions")
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/Lenovo-Tab-P11-Gen-2-HyperOS-4-CN-HyperOS-4-from-Xiaomi-Pad-9-Pro-Max-/kx/util.py", line 90, in ensure_dir
+    p.mkdir(parents=True, exist_ok=True)
+  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/pathlib.py", line 1120, in mkdir
+    self.parent.mkdir(parents=True, exist_ok=True)
+  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/pathlib.py", line 1116, in mkdir
+    os.mkdir(self, mode)
+FileExistsError: [Errno 17] File exists: 'work/system/etc'
