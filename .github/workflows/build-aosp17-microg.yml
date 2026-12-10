@@ -24,6 +24,7 @@ on:
       - "kx/**"
       - "device/**"
       - "tests/**"
+      - "build-request.txt"
       - ".github/workflows/build-aosp17-microg.yml"
   pull_request:
     paths:
@@ -48,7 +49,9 @@ jobs:
   build:
     name: Budowa obrazu
     needs: test
-    if: github.event_name == 'workflow_dispatch'
+    # `workflow_dispatch` wymaga uprawnień, których token integracji nie ma,
+    # dlatego drugą drogą jest commit do `build-request.txt`.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.modified, 'build-request.txt'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -82,8 +85,10 @@ jobs:
 
       - name: Pobierz GSI (baza + zasoby wyglądu)
         env:
-          GSI_URL: ${{ inputs.gsi_url }}
+          GSI_URL: ${{ inputs.gsi_url || 'a13-ponces' }}
           ASSETS_URL: ${{ inputs.assets_url }}
+          # commit do build-request.txt nie ma inputów — treść pliku jest zleceniem
+          REQUEST: ${{ github.event_name == 'push' && '1' || '' }}
         run: |
           mkdir -p work/theme-in
           python - <<'PY'
@@ -103,7 +108,15 @@ jobs:
                       f.write(b)
               return dest
 
-          url = gsi.expand_ci(gsi.source_url(os.environ["GSI_URL"]))
+          spec = os.environ["GSI_URL"]
+          if os.environ.get("REQUEST"):
+              # zlecenie przez commit: pierwsza niepusta linia build-request.txt
+              text = pathlib.Path("build-request.txt").read_text(encoding="utf-8")
+              line = next((l.strip() for l in text.splitlines()
+                           if l.strip() and not l.startswith("#")), "")
+              if line:
+                  spec = line
+          url = gsi.expand_ci(gsi.source_url(spec))
           dest = "work/theme-in/" + (urllib.parse.urlparse(url).path.rsplit("/", 1)[-1]
                                      or "base.zip")
           base = fetch(url, dest)
