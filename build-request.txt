@@ -7,3 +7,4 @@ a13-ponces
 # trigger 3: warunek added/modified
 # trigger 4: refaktor na build-core (workflow_call)
 # trigger 5: diagnostyka
+# trigger 6: fix kolizji w ext4
