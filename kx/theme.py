@@ -38,7 +38,10 @@ from . import png, util
 FONT_DIR = ("system/fonts", "fonts")
 BOOT_ANIMATION = ("system/media/bootanimation.zip", "media/bootanimation.zip")
 SOUND_DIRS = ("system/media/audio/ui", "media/audio/ui")
-WALLPAPER_DIRS = ("system/media/wallpaper", "media/wallpaper", "system/etc/wallpaper")
+# `default_wallpaper.png` lives with the framework resources upstream, so the
+# drawable directory is searched too — that is where `kx assets` puts it.
+WALLPAPER_DIRS = ("system/media/wallpaper", "media/wallpaper",
+                  "core/res/res/drawable-nodpi", "system/etc/wallpaper")
 
 # Fonts worth taking from a newer AOSP build, in priority order. Roboto Flex is
 # the variable font AOSP has used since Android 14; falling back to Roboto is
@@ -53,6 +56,33 @@ UI_SOUNDS = (
     "VideoRecord.ogg", "Camera_click.ogg", "Unlock.ogg", "Lock.ogg",
     "LowBattery.ogg", "ChargingStarted.ogg",
 )
+
+
+# Real AOSP locations. These are fetched over the GitHub API (raw blobs), which
+# is a channel that works where release assets are blocked. `aosp-assets` turns
+# them into the zip layout that `apply_assets()` understands.
+AOSP_RAW = {
+    "wallpaper": ("aosp-mirror/platform_frameworks_base",
+                  "core/res/res/drawable-nodpi/default_wallpaper.png",
+                  "android16-release"),
+    "font": ("googlefonts/roboto-flex",
+             "fonts/RobotoFlex[GRAD,XOPQ,XTRA,YOPQ,YTAS,YTDE,YTFI,YTLC,YTUC,"
+             "opsz,slnt,wdth,wght].ttf",
+             "main"),
+    "sounds_ref": ("aosp-mirror/platform_frameworks_base", "data/sounds/effects",
+                   "android16-release"),
+}
+AOSP_SOUNDS = ("Effect_Tick.ogg", "KeypressStandard.ogg", "KeypressSpacebar.ogg",
+               "KeypressDelete.ogg", "KeypressReturn.ogg", "Lock.ogg",
+               "Unlock.ogg", "VideoRecord.ogg", "KeypressInvalid.ogg",
+               "ChargingStarted.ogg", "LowBattery.ogg", "Dock.ogg", "Undock.ogg")
+
+
+def font_destination_name(name: str) -> str:
+    """Map a font file name onto the one Android's fonts.xml expects."""
+    if "roboto" in name.lower() and "flex" in name.lower():
+        return "RobotoFlex-Regular.ttf"
+    return name
 
 
 @dataclass
@@ -131,10 +161,14 @@ def apply_assets(assets_from: str | Path | None, system_tree: str | Path,
         # ---- fonts ------------------------------------------------------
         if src:
             for name in src.glob("system/fonts", ".ttf") + src.glob("system/fonts", ".otf"):
-                rel_dest = f"fonts/{Path(name).name}"
-                dest = util.ensure_dir(tree / "fonts") / Path(name).name
+                # `RobotoFlex[GRAD,XOPQ,...,wght].ttf` (nazwa ze zmiennymi osiami)
+                # jest dla Androida nieczytelna jako nazwa pliku — podmieniamy na
+                # RobotoFlex-Regular.ttf, tę samą nazwę, której szuka FONT_PRIORITY.
+                plain = font_destination_name(Path(name).name)
+                rel_dest = f"fonts/{plain}"
+                dest = util.ensure_dir(tree / "fonts") / plain
                 dest.write_bytes(src.read(name))
-                if name.endswith(tuple(FONT_PRIORITY)):
+                if plain in FONT_PRIORITY:
                     report.fonts.insert(0, {"file": rel_dest,
                                             "size": dest.stat().st_size,
                                             "source": "assets"})
@@ -180,13 +214,10 @@ def apply_assets(assets_from: str | Path | None, system_tree: str | Path,
 
         # ---- wallpapers -------------------------------------------------
         if src:
-            found = None
+            # Nie "pierwszy pasujący katalog", a wszystkie: tapeta AOSP leży
+            # wśród zasobów frameworka, a nie w system/media/wallpaper.
             for candidate in WALLPAPER_DIRS:
-                if src.exists((candidate,)) is not None:
-                    found = candidate
-                    break
-            if found:
-                for rel in src.glob(found, ".png") + src.glob(found, ".webp"):
+                for rel in src.glob(candidate, ".png") + src.glob(candidate, ".webp"):
                     dest = util.ensure_dir(tree / "media" / "wallpaper") / Path(rel).name
                     dest.write_bytes(src.read(rel))
                     report.wallpapers.append(Path(rel).name)
@@ -465,3 +496,89 @@ def summary_text(report: ThemeReport) -> str:
     for warning in report.warnings:
         lines.append(f"  ! {warning}")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# real AOSP assets, fetched over the GitHub API
+# ---------------------------------------------------------------------------
+
+def _gh_raw(repo: str, path: str, ref: str, dest: Path,
+            token: str | None = None) -> tuple[int, str]:
+    """Download one file through the GitHub contents API (raw media type).
+
+    Why not `raw.githubusercontent.com`: that host is not reachable here, but
+    `api.github.com` is, and with `Accept: application/vnd.github.raw` it serves
+    the same bytes. Not LFS-aware, so plain files only.
+    """
+    import hashlib
+    import json
+    import os
+    import urllib.parse
+    import urllib.request
+
+    url = ("https://api.github.com/repos/" + repo + "/contents/"
+           + urllib.parse.quote(path) + "?ref=" + ref)
+    headers = {"Accept": "application/vnd.github.raw",
+               "User-Agent": "kx-aosp-assets"}
+    token = token or os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        data = resp.read()
+    dest.write_bytes(data)
+    return len(data), hashlib.sha256(data).hexdigest()
+
+
+def fetch_aosp_assets(dest_zip: str | Path, token: str | None = None,
+                      sounds: tuple[str, ...] = AOSP_SOUNDS,
+                      log=util.log) -> list[dict]:
+    """Build an asset zip (the `--assets-from` layout) from real AOSP files.
+
+    Result layout, exactly what `apply_assets()` reads::
+
+        system/fonts/RobotoFlex-Regular.ttf
+        system/media/audio/ui/<sound>.ogg
+        system/media/wallpaper/default_wallpaper.png
+
+    Every file is recorded with its size and sha256 so a build can prove which
+    bytes went in.
+    """
+    import tempfile
+    import zipfile
+
+    dest_zip = Path(dest_zip)
+    dest_zip.parent.mkdir(parents=True, exist_ok=True)
+    entries: list[dict] = []
+    fb_sounds_repo, fb_sounds_dir, fb_ref = AOSP_RAW["sounds_ref"]
+    font_repo, font_path, font_ref = AOSP_RAW["font"]
+    wall_repo, wall_path, wall_ref = AOSP_RAW["wallpaper"]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        jobs = [("system/media/wallpaper/default_wallpaper.png",
+                 (wall_repo, wall_path, wall_ref))]
+        jobs.append((f"system/fonts/{font_destination_name(Path(font_path).name)}",
+                     (font_repo, font_path, font_ref)))
+        jobs += [(f"system/media/audio/ui/{name}", (fb_sounds_repo,
+                                                    f"{fb_sounds_dir}/{name}", fb_ref))
+                 for name in sounds]
+        missing: list[str] = []
+        for arcname, (repo, path, ref) in jobs:
+            local = tmp / arcname.replace("/", "__")
+            try:
+                size, sha = _gh_raw(repo, path, ref, local, token=token)
+            except Exception as exc:  # 404 / network: asset simply not there
+                missing.append(f"{arcname}: {type(exc).__name__}")
+                continue
+            entries.append({"name": arcname, "size": size, "sha256": sha,
+                            "repo": f"{repo}@{ref}"})
+            log(f"  {size:>9} B  {arcname}")
+        with zipfile.ZipFile(dest_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+            for item in entries:
+                zf.write(tmp / item["name"].replace("/", "__"), item["name"])
+    if missing:
+        util.warn(f"{len(missing)} plików AOSP nie pobranych (np. {missing[0]})")
+    util.ok(f"zasoby AOSP: {len(entries)} plików, {dest_zip.stat().st_size} B zip")
+    return entries

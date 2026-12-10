@@ -544,7 +544,7 @@ def test_ci_summary_emits_gha_notices(tmp_path):
     (tmp_path / "build-summary.json").write_text(json.dumps({
         "stages": {"package": {"filesystem": "erofs"},
                    "theme": {"fonts": ["RobotoFlex.ttf"], "overlays": []},
-                   "microg": {"installed": [1, 2, 3]}},
+                   "microg": {"packages": [1, 2, 3], "problems": []}},
         "durationSeconds": 41,
     }))
     from kx import cli
@@ -561,3 +561,28 @@ def test_ci_summary_without_artifacts_is_a_warning(tmp_path):
     from kx import cli
     out = cli.ci_summary(tmp_path, "gha")
     assert "::warning title=BRAK OBRAZU::" in out
+
+
+def test_apply_assets_from_real_aosp_zip_layout(tmp_path):
+    """Zasoby AOSP (prawdziwy układ: system/fonts, system/media/...) trafiają
+    do drzewa systemu, a nazwa czcionki z osiami zmiennymi jest normalizowana."""
+    from kx import theme
+    zpath = tmp_path / "a17.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("system/fonts/RobotoFlex-Regular.ttf", b"ttf-bytes")
+        zf.writestr("system/media/audio/ui/Effect_Tick.ogg", b"OggS-sound")
+        zf.writestr("core/res/res/drawable-nodpi/default_wallpaper.png", b"png-bytes")
+    tree = tmp_path / "system"
+    (tree / "etc").mkdir(parents=True)
+    (tree / "etc" / "fonts.xml").write_text(
+        '<families><family name="sans-serif">'
+        '<font weight="400" style="normal">Roboto-Regular.ttf</font></family></families>')
+
+    report = theme.apply_assets(zpath, tree)
+    assert (tree / "fonts" / "RobotoFlex-Regular.ttf").read_bytes() == b"ttf-bytes"
+    assert (tree / "media" / "audio" / "ui" / "Effect_Tick.ogg").exists()
+    assert (tree / "media" / "wallpaper" / "default_wallpaper.png").exists()
+    copied = [f for f in report.fonts if f["file"].endswith(".ttf")]
+    assert [f["file"] for f in copied] == ["fonts/RobotoFlex-Regular.ttf"]
+    assert "Effect_Tick.ogg" in report.sounds
+    assert "default_wallpaper.png" in report.wallpapers

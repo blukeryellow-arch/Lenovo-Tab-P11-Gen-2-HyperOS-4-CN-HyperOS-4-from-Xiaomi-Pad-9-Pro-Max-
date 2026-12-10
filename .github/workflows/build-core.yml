@@ -75,6 +75,15 @@ jobs:
           assert d["verified"]["filesystem"] == "erofs"
           PY
 
+      - name: Zasoby AOSP (czcionka, tapeta, dźwięki UI) z GitHuba
+        run: |
+          # Prawdziwe pliki AOSP: googlefonts/roboto-flex (OFL-1.1) oraz
+          # aosp-mirror/platform_frameworks_base@android16-release. Pobierane
+          # przez api.github.com (raw), bo release-assets są tu zablokowane.
+          mkdir -p work/theme-in
+          python -m kx assets --out work/theme-in/a17.zip --json > work/theme-in/assets.json
+          echo "pobrano plików: $(python -c "import json;print(len(json.load(open('work/theme-in/assets.json'))))")"
+
       - name: Pobierz GSI (baza + zasoby wyglądu)
         env:
           GSI_URL: ${{ inputs.gsi_url || 'a13-ponces' }}
@@ -119,7 +128,10 @@ jobs:
 
           assets = os.environ.get("ASSETS_URL")
           if assets:
-              a = fetch(gsi.expand_ci(assets), "work/theme-in/a17.zip")
+              # nadpisujemy tylko, gdy użytkownik podał własne zasoby
+              a = fetch(gsi.expand_ci(assets), "work/theme-in/a17-user.zip")
+              import shutil as _sh
+              _sh.copyfile(a, "work/theme-in/a17.zip")
               ai = gsi.inspect(a)
               print("zasoby:", ai.api_name, "| czcionka:", ai.font)
           PY

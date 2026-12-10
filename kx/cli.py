@@ -132,6 +132,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--json", action="store_true")
 
     # -- doctor -----------------------------------------------------------
+    p_assets = sub.add_parser(
+        "assets", help="prawdziwe zasoby AOSP (czcionka, tapeta, dźwięki UI) z GitHuba")
+    p_assets.add_argument("--out", default="a17-assets.zip", help="docelowy ZIP")
+    p_assets.add_argument("--json", action="store_true", help="wypisz listę plików jako JSON")
+
     p_ci = sub.add_parser("ci-summary", help="podsumowanie budowy z work/ (dla CI)")
     p_ci.add_argument("--work", default="work", help="katalog roboczy")
     p_ci.add_argument("--format", choices=("gha", "md"), default="gha",
@@ -201,7 +206,8 @@ def ci_summary(work: Path, fmt: str = "gha") -> str:
                 f"dzwieki={len(th.get('sounds') or [])} "
                 f"tapety={len(th.get('wallpapers') or [])} "
                 f"rro={len(th.get('overlays') or [])} "
-                f"microg={len(mg.get('installed') or [])}")
+                f"microg={len(mg.get('packages') or [])}"
+                + (f" problemy={len(mg['problems'])}" if mg.get("problems") else ""))
         lines.append(f"::notice title=PODSUMOWANIE::{info}" if fmt == "gha"
                      else f"\n{info}")
         lines += ["", f"- {info}"]
@@ -216,6 +222,17 @@ def ci_summary(work: Path, fmt: str = "gha") -> str:
 
 def _dispatch(args) -> int:
     command = args.command
+
+    if command == "assets":
+        entries = theme.fetch_aosp_assets(args.out)
+        if args.json:
+            import json
+            print(json.dumps(entries, indent=2, ensure_ascii=False))
+        else:
+            for item in entries:
+                print(f"  {item['size']:>9} B  {item['sha256'][:16]}…  {item['name']}")
+            print(f"\n{len(entries)} plików -> {args.out}")
+        return 0 if entries else util.EXIT_USER
 
     if command == "ci-summary":
         text = ci_summary(Path(args.work), args.format)
