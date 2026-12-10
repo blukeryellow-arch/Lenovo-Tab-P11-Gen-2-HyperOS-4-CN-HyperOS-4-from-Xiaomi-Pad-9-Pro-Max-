@@ -1,0 +1,16 @@
+name: Budowa na zlecenie (build-request.txt)
+
+# Filtr `paths:` jest na poziomie workflow, nie w `if:` joba — działa pewnie.
+# Zlecenie: commit dotykający build-request.txt; pierwsza niepusta linia pliku
+# to źródło GSI (nazwa z `kx gsi --sources 33`, `ci:<build>` albo URL).
+
+on:
+  push:
+    paths:
+      - "build-request.txt"
+
+jobs:
+  request:
+    uses: ./.github/workflows/build-core.yml
+    with:
+      gsi_url: ${{ vars.GSI_SOURCE || 'a13-ponces' }}

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       gsi_url:
-        description: "GSI bez GMS: a13-ponces | ci:<build> | URL. API musi być 33 (lista: kx gsi --sources 33)"
+        description: "GSI bez GMS: a13-ponces | ci:<build> | URL (lista: kx gsi --sources 33)"
         required: true
         default: "a13-ponces"
       assets_url:
@@ -24,13 +24,7 @@ on:
       - "kx/**"
       - "device/**"
       - "tests/**"
-      - "build-request.txt"
       - ".github/workflows/build-aosp17-microg.yml"
-  pull_request:
-    paths:
-      - "kx/**"
-      - "device/**"
-      - "tests/**"
 
 jobs:
   test:
@@ -46,193 +40,14 @@ jobs:
       - name: pytest
         run: python -m pytest tests/ -q
 
+  # Ręcznie: Actions → ten workflow → Run workflow (inputy jak wyżej).
+  # Sam opis budowy siedzi w build-core.yml, żeby nie duplikować 200 linii.
   build:
     name: Budowa obrazu
-    needs: test
-    # `workflow_dispatch` wymaga uprawnień, których token integracji nie ma,
-    # dlatego drugą drogą jest commit do `build-request.txt`.
-    # Zlecenie = commit DOTYKAJĄCY build-request.txt albo ręczne dispatch.
-    # Wcześniejsza wersja używała contains(toJSON(...), ...) i wychodziła prawda
-    # także dla commitów, które tego pliku nie zmieniały — a commits.[] jest
-    # zawsze puste przy pushu.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && contains(
-        github.event.head_commit.added,
-        'build-request.txt')) || (github.event_name == 'push' && contains(
-        github.event.head_commit.modified,
-        'build-request.txt'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      # Ubuntu runner ma realne uprawnienia: mount loop działa, więc drzewo
-      # systemu montujemy zamiast wypakowywać debugfs-em (5-10x szybciej).
-      - name: Narzędzia
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq erofs-utils e2fsprogs android-sdk-libsparse-utils
-          python -m pip install --quiet pytest
-          python -m kx doctor
-
-      - name: Sprawdź profil urządzenia
-        run: |
-          python - <<'PY'
-          import json
-          d = json.load(open("device/tb350fu.json"))
-          p = d["partitions"]
-          print("system :", p["system"]["sizeBytes"], "B")
-          print("super  :", p["super"]["sizeBytes"], "B")
-          print("grupa  :", p["super"]["groupMaxBytes"], "B")
-          print("fs     :", d["verified"]["filesystem"])
-          assert p["system"]["sizeBytes"] == p["system"]["sectors"] * 512
-          assert d["verified"]["filesystem"] == "erofs"
-          PY
-
-      - name: Pobierz GSI (baza + zasoby wyglądu)
-        env:
-          GSI_URL: ${{ inputs.gsi_url || 'a13-ponces' }}
-          ASSETS_URL: ${{ inputs.assets_url }}
-          # commit do build-request.txt nie ma inputów — treść pliku jest zleceniem
-          REQUEST: ${{ github.event_name == 'push' && '1' || '' }}
-        run: |
-          mkdir -p work/theme-in
-          python - <<'PY'
-          import os, pathlib, urllib.parse
-          from kx import gsi
-          import urllib.request
-
-          def fetch(url, dest):
-              pathlib.Path(dest).parent.mkdir(parents=True, exist_ok=True)
-              if pathlib.Path(dest).exists():
-                  return dest
-              with urllib.request.urlopen(url, timeout=120) as r, open(dest, "wb") as f:
-                  while True:
-                      b = r.read(1 << 20)
-                      if not b:
-                          break
-                      f.write(b)
-              return dest
-
-          spec = os.environ["GSI_URL"]
-          if os.environ.get("REQUEST"):
-              # zlecenie przez commit: pierwsza niepusta linia build-request.txt
-              text = pathlib.Path("build-request.txt").read_text(encoding="utf-8")
-              line = next((l.strip() for l in text.splitlines()
-                           if l.strip() and not l.startswith("#")), "")
-              if line:
-                  spec = line
-          url = gsi.expand_ci(gsi.source_url(spec))
-          dest = "work/theme-in/" + (urllib.parse.urlparse(url).path.rsplit("/", 1)[-1]
-                                     or "base.zip")
-          base = fetch(url, dest)
-          info = gsi.inspect(base)
-          print(gsi.summary_text(info))
-          gsi.require_sdk(info, 33)          # twarda bramka: API 33 + bez GMS
-          print("baza OK:", info.api_name)
-
-          assets = os.environ.get("ASSETS_URL")
-          if assets:
-              a = fetch(gsi.expand_ci(assets), "work/theme-in/a17.zip")
-              ai = gsi.inspect(a)
-              print("zasoby:", ai.api_name, "| czcionka:", ai.font)
-          PY
-
-      - name: Podsumowanie zasobów
-        run: ls -la work/theme-in
-
-      - name: Budowa (9 etapów)
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # GSI jest już pobrane i zwalidowane w kroku "Pobierz GSI" — używamy pliku,
-          # żeby nie ściągać ~1.5 GB drugi raz i nie ryzykować innej bajtowo kopii.
-          BASE=$(ls work/theme-in/base.zip work/theme-in/*.xz work/theme-in/*.img 2>/dev/null | head -1)
-          ARGS=(build --work work --gsi "$BASE" --base-sdk 33)
-          if [ -n "${{ inputs.system_size }}" ]; then
-            ARGS+=(--system-size "${{ inputs.system_size }}")
-          fi
-          if [ "${{ inputs.skip_debloat }}" = "true" ]; then
-            ARGS+=(--skip-debloat)
-          fi
-          if [ -f work/theme-in/a17.zip ]; then
-            ARGS+=(--assets-from work/theme-in/a17.zip)
-          fi
-          # nakładki RRO: źródła -> aapt2 -> overlay/
-          if command -v aapt2 >/dev/null; then
-            python - <<'PY'
-          from kx import theme
-          theme.write_overlay_sources("work/overlay-src")
-          PY
-            aapt2 compile --dir work/overlay-src/res -o work/overlay-flat.zip
-            mkdir -p work/overlay-out
-            aapt2 link -o work/overlay-out/MysticalAosp17.apk \
-              -I "$ANDROID_HOME/platforms/android-33/android.jar" \
-              --manifest work/overlay-src/AndroidManifest.xml \
-              work/overlay-flat.zip
-            ARGS+=(--overlays work/overlay-out)
-          fi
-          # Logi Actions trafiają do blob storage, który bywa niedostępny dla
-          # agenta. Adnotacje (::error::) są w API, więc na nich opieramy
-          # diagnostykę: ostatnie linie błędu lądują jako annotations.
-          set -o pipefail
-          python -m kx "${ARGS[@]}" 2>&1 | tee work/build.log
-          rc=${PIPESTATUS[0]}
-          if [ "$rc" -ne 0 ]; then
-            echo "budowa nie powiodła się (kod $rc) — ostatnie 40 linii:"
-            tail -n 40 work/build.log | while IFS= read -r line; do
-              line=${line//'%'/'%25'}
-              echo "::error::$line"
-            done
-            exit "$rc"
-          fi
-
-      - name: Weryfikacja artefaktów
-        run: python -m kx verify work/out || true
-
-      - name: Podsumowanie
-        if: always()
-        run: |
-          echo "## Wynik budowy" >> $GITHUB_STEP_SUMMARY
-          python - <<'PY' >> $GITHUB_STEP_SUMMARY || true
-          import json, pathlib
-          s = json.load(open("work/build-summary.json"))
-          print(f"- etapy: {', '.join(s['stages'])}")
-          print(f"- budżet super: `{s.get('budget')}`")
-          print(f"- czas: {s['durationSeconds']} s")
-          m = json.load(open("work/out/SHA256SUMS.json"))
-          print("\n| plik | rozmiar | sha256 |\n|---|---|---|")
-          for name, info in m.items():
-              print(f"| `{name}` | {info['size']} | `{info['sha256'][:16]}…` |")
-          for r in ("debloat", "microg", "identity", "theme", "verify"):
-              p = pathlib.Path(f"work/reports/{r}.json")
-              if p.exists():
-                  print(f"\n<details><summary>raport {r}</summary>\n\n```json\n"
-                        + p.read_text()[:4000] + "\n```\n</details>")
-          PY
-
-      - name: Artefakty (obraz)
-        uses: actions/upload-artifact@v4
-        with:
-          name: MysticalOS-AOSP17-microG-TB350FU
-          path: |
-            work/out/system.img
-            work/out/vbmeta_flags3.img
-            work/out/SHA256SUMS.txt
-            work/out/SHA256SUMS.json
-          retention-days: 30
-          compression-level: 0
-
-      - name: Artefakty (raporty)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: raporty-budowy
-          path: |
-            work/reports/*.json
-            work/build-summary.json
-          retention-days: 30
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/build-core.yml
+    with:
+      gsi_url: ${{ inputs.gsi_url }}
+      assets_url: ${{ inputs.assets_url }}
+      system_size: ${{ inputs.system_size }}
+      skip_debloat: ${{ inputs.skip_debloat }}

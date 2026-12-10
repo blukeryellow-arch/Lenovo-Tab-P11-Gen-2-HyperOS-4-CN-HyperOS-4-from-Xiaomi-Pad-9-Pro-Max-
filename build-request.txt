@@ -5,3 +5,4 @@ a13-ponces
 # trigger: poprawka warunku (nowy plik -> head_commit.added)
 # trigger: diagnostyka przez adnotacje
 # trigger 3: warunek added/modified
+# trigger 4: refaktor na build-core (workflow_call)
