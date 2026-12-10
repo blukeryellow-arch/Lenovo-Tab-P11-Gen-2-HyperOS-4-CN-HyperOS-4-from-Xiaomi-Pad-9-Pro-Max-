@@ -508,3 +508,10 @@ def test_ext4_extract_replaces_a_file_with_a_needed_directory(tmp_path):
     (out / "etc").write_text("kolizja")           # plik tam, gdzie ma być katalog
     img.ext4_extract(image, out, {})
     assert (out / "etc" / "hosts").exists()
+
+
+def test_ensure_dir_replaces_a_symlink_pointing_nowhere(tmp_path):
+    link = tmp_path / "etc"
+    link.symlink_to("/system/etc")
+    made = util.ensure_dir(link / "permissions")
+    assert made.is_dir() and not link.is_symlink()

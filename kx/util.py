@@ -86,7 +86,27 @@ def align_up(value: int, alignment: int) -> int:
 
 
 def ensure_dir(path: str | os.PathLike) -> Path:
+    """Create a directory, replacing a colliding file or symlink.
+
+    Extracted Android trees are full of self-referential links (`system/etc`
+    pointing at `/system/etc`), and `mkdir(exist_ok=True)` blows up with
+    FileExistsError on them. This is called on hot paths (microG, theme,
+    package), so it must never be the thing that stops a build.
+    """
     p = Path(path)
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    except (FileExistsError, NotADirectoryError, FileNotFoundError):
+        pass
+    # somebody in the way: remove it (symlink or file), then retry once
+    probe = p
+    while not probe.exists() and not probe.is_symlink() and probe != probe.parent:
+        probe = probe.parent
+    if probe.is_symlink():
+        probe.unlink()
+    elif probe.is_file():
+        probe.unlink()
     p.mkdir(parents=True, exist_ok=True)
     return p
 

@@ -20,6 +20,7 @@ The ext4 reader is deliberately small: it covers what a `system` image needs
 from __future__ import annotations
 
 import lzma
+import os
 import struct
 from pathlib import Path
 

@@ -12,3 +12,5 @@ __pycache__/
 # local
 google_drive/
 .removed/
+# kanał diagnostyki CI (commitowany tylko przy porażce)
+ci-last-failure.log
