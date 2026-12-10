@@ -298,6 +298,13 @@ jobs:
           git pull --rebase --autostash origin "${GITHUB_REF_NAME}" >/dev/null 2>&1 || true
           git push origin "HEAD:${GITHUB_REF_NAME}" || echo "push raportu odrzucony"
 
+      - name: Wynik jako adnotacja (czytelne przez API, bez blob storage)
+        if: always()
+        run: |
+          # logika siedzi w kx (testowalna), nie w heredocu w YAML
+          python -m kx ci-summary --work work --format gha || true
+          python -m kx ci-summary --work work --format md > ci-builds/LAST-BUILD.md || true
+
       - name: Artefakty (obraz)
         uses: actions/upload-artifact@v4
         with:

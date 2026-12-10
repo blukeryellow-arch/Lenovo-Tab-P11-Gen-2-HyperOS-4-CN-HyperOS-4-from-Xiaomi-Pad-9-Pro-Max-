@@ -532,3 +532,32 @@ def test_no_kwargs_unknown_to_util_run(tmp_path, monkeypatch):
             if name not in allowed:
                 bad.append(f"{path.name}: util.run({name}=...)")
     assert not bad, bad
+
+
+def test_ci_summary_emits_gha_notices(tmp_path):
+    """Kanał diagnostyki: blob storage bywa nieosiągalny, adnotacje wracają API."""
+    (tmp_path / "out").mkdir()
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "out" / "SHA256SUMS.json").write_text(json.dumps({
+        "system.img": {"size": 3437420544, "sha256": "a" * 64},
+    }))
+    (tmp_path / "build-summary.json").write_text(json.dumps({
+        "stages": {"package": {"filesystem": "erofs"},
+                   "theme": {"fonts": ["RobotoFlex.ttf"], "overlays": []},
+                   "microg": {"installed": [1, 2, 3]}},
+        "durationSeconds": 41,
+    }))
+    from kx import cli
+    out = cli.ci_summary(tmp_path, "gha")
+    assert "::notice title=OBRAZ GOTOWY::" in out
+    assert "3437420544" in out and "a" * 64 in out
+    assert "fs=erofs" in out and "microg=3" in out
+
+    md = cli.ci_summary(tmp_path, "md")
+    assert "| `system.img` | 3437420544 B |" in md
+
+
+def test_ci_summary_without_artifacts_is_a_warning(tmp_path):
+    from kx import cli
+    out = cli.ci_summary(tmp_path, "gha")
+    assert "::warning title=BRAK OBRAZU::" in out

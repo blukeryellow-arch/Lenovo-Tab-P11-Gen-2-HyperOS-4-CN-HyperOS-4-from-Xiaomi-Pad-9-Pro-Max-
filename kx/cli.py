@@ -132,6 +132,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--json", action="store_true")
 
     # -- doctor -----------------------------------------------------------
+    p_ci = sub.add_parser("ci-summary", help="podsumowanie budowy z work/ (dla CI)")
+    p_ci.add_argument("--work", default="work", help="katalog roboczy")
+    p_ci.add_argument("--format", choices=("gha", "md"), default="gha",
+                      help="gha: ::notice:: dla GitHuba; md: markdown do pliku")
+
     p_doc = sub.add_parser("doctor", help="sprawdź środowisko i dostępność narzędzi")
     p_doc.add_argument("--json", action="store_true")
     return parser
@@ -161,8 +166,61 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
+def ci_summary(work: Path, fmt: str = "gha") -> str:
+    """Build summary for CI, without shell heredocs.
+
+    GitHub's log/artifact storage is not reachable from every environment, but
+    annotations (`::notice::`) come back through the API — that is what this
+    emits. `md` is the same content for a file in the repo.
+    """
+    import json
+
+    work = Path(work)
+    sums_path, summary_path = work / "out" / "SHA256SUMS.json", work / "build-summary.json"
+    lines: list[str] = []
+    if sums_path.exists():
+        sums = json.loads(sums_path.read_text(encoding="utf-8"))
+        detail = " | ".join(f"{name}: {info['size']} B sha256 {info['sha256']}"
+                            for name, info in sums.items())
+        lines.append(f"::notice title=OBRAZ GOTOWY::{detail}")
+        if fmt == "md":
+            lines = ["# Obraz gotowy", "", "| plik | rozmiar | sha256 |", "|---|---|---|"]
+            lines += [f"| `{n}` | {i['size']} B | `{i['sha256']}` |" for n, i in sums.items()]
+    else:
+        lines.append("::warning title=BRAK OBRAZU::work/out/SHA256SUMS.json nie istnieje")
+
+    if summary_path.exists():
+        s = json.loads(summary_path.read_text(encoding="utf-8"))
+        stages = s.get("stages", {})
+        pk = stages.get("package") or {}
+        th = stages.get("theme") or {}
+        mg = stages.get("microg") or {}
+        info = (f"etapy={','.join(stages)} fs={pk.get('filesystem')} "
+                f"czas={s.get('durationSeconds')}s "
+                f"czcionki={len(th.get('fonts') or [])} "
+                f"dzwieki={len(th.get('sounds') or [])} "
+                f"tapety={len(th.get('wallpapers') or [])} "
+                f"rro={len(th.get('overlays') or [])} "
+                f"microg={len(mg.get('installed') or [])}")
+        lines.append(f"::notice title=PODSUMOWANIE::{info}" if fmt == "gha"
+                     else f"\n{info}")
+        lines += ["", f"- {info}"]
+        for name in ("fetch", "unpack", "tree", "debloat", "microg",
+                     "identity", "theme", "package", "verify"):
+            report = work / "reports" / f"{name}.json"
+            if fmt == "md" and report.exists():
+                lines += ["", f"## {name}", "", "```json",
+                          report.read_text(encoding="utf-8")[:6000], "```"]
+    return "\n".join(lines)
+
+
 def _dispatch(args) -> int:
     command = args.command
+
+    if command == "ci-summary":
+        text = ci_summary(Path(args.work), args.format)
+        print(text)
+        return 0
 
     if command == "gsi":
         if args.sources is not None:
