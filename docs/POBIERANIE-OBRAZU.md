@@ -1,40 +1,54 @@
 # Pobranie gotowego obrazu poza Actions
 
-Po udanym buildzie workflow publikuje **publiczny GitHub Release** w repozytorium.
-Nazwa tagu: `tb350fu-aosp13-microg-<run-id>`. To rozwiązuje problem, w którym
-agent nie może pobrać artefaktu Actions (GitHub przekierowuje go do zablokowanego
-blob storage). Każda część obrazu ma mniej niż 2 GB, limit pojedynczego assetu.
+Po udanym buildzie workflow publikuje publiczny GitHub Release. Nazwa tagu:
+`tb350fu-aosp13-microg-<run-id>`. Gdy skompresowany obraz mieści się w limicie
+pojedynczego assetu, release zawiera **jeden plik `system.img.xz`** — po
+rozpakowaniu otrzymasz pełny `system.img`. W przeciwnym razie obraz jest w
+częściach `system.img.part-*`. Sumy kontrolne są w `SHA256SUMS.download.txt`
+i `SHA256SUMS.txt`.
 
-## Składanie
+## Wariant A: pojedynczy `system.img.xz` (preferowany)
 
-1. Otwórz GitHub → **Releases** w repo i wybierz najnowszy `tb350fu-aosp13-microg-*`.
-2. Pobierz wszystkie `system.img.part-*`, `SHA256SUMS.txt` i
-   `SHA256SUMS.parts.txt` do jednego katalogu. `vbmeta_flags3.img` może być
-   dołączony, jeśli build miał wejściowy vbmeta stock; jeśli go nie ma, użyj
-   swojego pliku vbmeta z flags=3 — build nie fabrykuje kluczy ani vbmeta.
-3. Zweryfikuj części (Linux/macOS): `sha256sum -c SHA256SUMS.parts.txt`.
-4. Połącz je w kolejności leksykograficznej:
+Linux/macOS:
 
-   ```sh
-   cat system.img.part-* > system.img
-   sha256sum -c SHA256SUMS.txt
-   ```
+```sh
+sha256sum -c SHA256SUMS.download.txt
+xz -dk system.img.xz
+sha256sum -c SHA256SUMS.txt
+```
 
-   W Windows PowerShell (bez wczytywania całego obrazu do RAM):
+Windows: zweryfikuj plik według `SHA256SUMS.download.txt`, rozpakuj `system.img.xz`
+programem 7-Zip i porównaj SHA-256 powstałego `system.img` z `SHA256SUMS.txt`.
 
-   ```powershell
-   $out = [System.IO.File]::Open("system.img", [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-   try {
-     Get-ChildItem "system.img.part-*" | Sort-Object Name | ForEach-Object {
-       $in = [System.IO.File]::OpenRead($_.FullName)
-       try { $in.CopyTo($out) } finally { $in.Dispose() }
-     }
-   } finally { $out.Dispose() }
-   Get-FileHash .\system.img -Algorithm SHA256
-   ```
+## Wariant B: części
 
-5. Porównaj SHA-256 z wpisem `system.img` w `SHA256SUMS.txt`.
+Jeśli release zawiera `system.img.part-*`, pobierz wszystkie części i pliki sum.
 
-**Uwaga:** to Android 13/API 33 z wyglądem inspirowanym AOSP 17, nie framework
-Androida 17. Obraz zbudował CI; na fizycznym tablecie nie był flashowany ani
-uruchomiony. Przeczytaj najpierw [`WGRANIE.md`](WGRANIE.md).
+```sh
+sha256sum -c SHA256SUMS.download.txt
+cat system.img.part-* > system.img
+sha256sum -c SHA256SUMS.txt
+```
+
+W Windows PowerShell (bez wczytywania obrazu do RAM):
+
+```powershell
+$out = [System.IO.File]::Open("system.img", [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+try {
+  Get-ChildItem "system.img.part-*" | Sort-Object Name | ForEach-Object {
+    $in = [System.IO.File]::OpenRead($_.FullName)
+    try { $in.CopyTo($out) } finally { $in.Dispose() }
+  }
+} finally { $out.Dispose() }
+Get-FileHash .\system.img -Algorithm SHA256
+```
+
+## vbmeta i bezpieczeństwo
+
+`vbmeta_flags3.img` pojawi się w release tylko wtedy, gdy build otrzymał
+stockowe vbmeta jako wejście. Jeśli pliku nie ma, użyj swojego sprawdzonego
+vbmeta z flags=3 — build nie fabrykuje kluczy ani vbmeta.
+
+To Android 13/API 33 z wyglądem inspirowanym AOSP 17, nie framework Androida 17.
+Obraz zbudował CI; nie był flashowany ani uruchomiony na fizycznym tablecie.
+Przed instalacją przeczytaj [`WGRANIE.md`](WGRANIE.md).

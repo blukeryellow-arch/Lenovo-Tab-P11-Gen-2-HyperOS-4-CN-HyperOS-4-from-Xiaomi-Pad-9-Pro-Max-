@@ -23,3 +23,4 @@ a13-ponces
 # trigger 19: publikacja obrazu poza Actions jako GitHub Release
 # trigger 20: zwolnij miejsce przed dzieleniem obrazu
 # trigger 21: vbmeta z profilu jest opcjonalne; nie blokuj publikacji obrazu
+# trigger 22: publikuj system.img.xz jako jeden plik, jeśli mieści się w limicie

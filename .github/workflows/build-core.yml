@@ -216,58 +216,73 @@ jobs:
       - name: Weryfikacja artefaktów
         run: python -m kx verify work/out
 
-      - name: Pakiet do pobrania poza Actions (części < 2 GB)
+      - name: Pakiet system.img do pobrania poza Actions
         if: success()
         run: |
           set -euo pipefail
           test -s work/out/system.img
           echo "Dysk przed sprzątaniem:"; df -h .
           du -sh work/* 2>/dev/null | sort -h | tail -12 || true
-          # Po zbudowaniu obrazu staging nie jest już potrzebny. Usuwamy go,
-          # żeby zrobić miejsce na części; raporty/out/build.log zostają.
+          # Po zbudowaniu obrazu staging nie jest już potrzebny; raporty/out/log zostają.
           rm -rf work/gsi work/system work/input work/cache work/theme-in
           echo "Dysk po sprzątaniu:"; df -h .
           mkdir -p work/release
-          # GitHub Release odrzuca pojedyncze pliki większe niż 2 GB.
-          # Części po 1.8 mld bajtów zostają poniżej limitu.
-          split --bytes=1800000000 --numeric-suffixes=0 --suffix-length=2 \
-            work/out/system.img work/release/system.img.part-
-          cp work/out/SHA256SUMS.txt work/release/
-          if [ -s work/out/vbmeta_flags3.img ]; then
-            cp work/out/vbmeta_flags3.img work/release/
+          # Gdy mieści się w limicie pojedynczego assetu Release, publikujemy
+          # jeden plik system.img.xz. W przeciwnym razie dzielimy surowy obraz.
+          xz -T0 -3 -c work/out/system.img > work/release/system.img.xz
+          XZ_SIZE=$(stat -c%s work/release/system.img.xz)
+          if [ "$XZ_SIZE" -le 1900000000 ]; then
+            MODE=xz
+            DOWNLOAD_ASSETS=(work/release/system.img.xz)
+            echo "format dostawy: pojedynczy system.img.xz (${XZ_SIZE} B)"
+          else
+            rm work/release/system.img.xz
+            split --bytes=1800000000 --numeric-suffixes=0 --suffix-length=2 \
+              work/out/system.img work/release/system.img.part-
+            MODE=parts
+            DOWNLOAD_ASSETS=(work/release/system.img.part-*)
+            echo "format dostawy: części system.img.part-* (xz przekroczył limit)"
           fi
+          cp work/out/SHA256SUMS.txt work/release/
+          if [ -s work/out/vbmeta_flags3.img ]; then cp work/out/vbmeta_flags3.img work/release/; fi
           (
             cd work/release
-            HASH_INPUT=(system.img.part-*)
+            if [ "$MODE" = xz ]; then HASH_INPUT=(system.img.xz); else HASH_INPUT=(system.img.part-*); fi
             if [ -s vbmeta_flags3.img ]; then HASH_INPUT+=(vbmeta_flags3.img); fi
-            sha256sum "${HASH_INPUT[@]}" > SHA256SUMS.parts.txt
+            sha256sum "${HASH_INPUT[@]}" > SHA256SUMS.download.txt
           )
           {
             echo "MysticalOS AOSP 13 / API 33 + microG dla Lenovo TB350FU (Wi-Fi)."
             echo
-            echo "Pobierz wszystkie pliki system.img.part-00, system.img.part-01, ... do jednego katalogu."
-            echo "Linux/macOS: cat system.img.part-* > system.img"
-            echo "Następnie porównaj system.img z SHA256SUMS.txt (SHA-256 obrazu pełnego)."
-            echo "SHA256SUMS.parts.txt weryfikuje pobrane części i opcjonalny vbmeta_flags3.img, jeśli został dołączony."
+            if [ "$MODE" = xz ]; then
+              echo "Pobierz system.img.xz; sprawdź: sha256sum -c SHA256SUMS.download.txt"
+              echo "Rozpakuj: xz -dk system.img.xz; następnie sha256sum -c SHA256SUMS.txt"
+              echo "Windows: użyj 7-Zip do rozpakowania system.img.xz."
+            else
+              echo "Pobierz wszystkie system.img.part-*; sprawdź SHA256SUMS.download.txt"
+              echo "Linux/macOS: cat system.img.part-* > system.img"
+              echo "Następnie zweryfikuj obraz: sha256sum -c SHA256SUMS.txt"
+            fi
+            echo "vbmeta_flags3.img jest dołączony tylko jeśli build otrzymał stockowe vbmeta."
             echo "Obraz nie był testowany przez flashowanie na tablecie."
           } > work/release/README-POBIERANIE.txt
           ls -lh work/release
 
-      - name: Publikuj obraz jako publiczny GitHub Release
+      - name: Publikuj kompletny obraz poza Actions
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           TAG="tb350fu-aosp13-microg-${GITHUB_RUN_ID}"
-          ASSETS=(work/release/system.img.part-*)
-          ASSETS+=(work/release/SHA256SUMS.txt work/release/SHA256SUMS.parts.txt work/release/README-POBIERANIE.txt)
+          if [ -s work/release/system.img.xz ]; then ASSETS=(work/release/system.img.xz); else ASSETS=(work/release/system.img.part-*); fi
+          ASSETS+=(work/release/SHA256SUMS.txt work/release/SHA256SUMS.download.txt work/release/README-POBIERANIE.txt)
           if [ -s work/release/vbmeta_flags3.img ]; then ASSETS+=(work/release/vbmeta_flags3.img); fi
           gh release create "$TAG" "${ASSETS[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "MysticalOS AOSP 13 / TB350FU — build ${GITHUB_RUN_ID}" \
-            --notes "Obraz system.img podzielony na części, by każda mieściła się w limicie rozmiaru pojedynczego pliku GitHub Release. Instrukcja składania i sumy SHA-256 są dołączone. Nie testowano flashowania na tablecie." \
+            --notes "Gotowy system.img: preferowany pojedynczy system.img.xz (po rozpakowaniu otrzymasz system.img); gdyby kompresja nie zmieściła się w limicie GitHub Release, obraz jest podzielony na części. Sumy SHA-256 dołączone. Nie testowano flashowania na tablecie." \
             --prerelease
 
       - name: Diagnoza (nazwa kroku = status, adnotacja = przyczyna)
