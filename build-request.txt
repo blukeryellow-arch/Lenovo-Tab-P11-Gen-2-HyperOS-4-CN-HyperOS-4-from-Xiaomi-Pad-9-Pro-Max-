@@ -9,3 +9,4 @@ a13-ponces
 # trigger 5: diagnostyka
 # trigger 6: fix kolizji w ext4
 # trigger 7
+# trigger 8
