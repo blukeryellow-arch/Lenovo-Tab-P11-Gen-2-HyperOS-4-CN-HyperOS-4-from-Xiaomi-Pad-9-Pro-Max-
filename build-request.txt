@@ -20,3 +20,4 @@ a13-ponces
 # trigger 16
 # trigger 17: prawdziwe zasoby AOSP
 # trigger 18: android.jar 33
+# trigger 19: publikacja obrazu poza Actions jako GitHub Release

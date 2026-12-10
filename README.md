@@ -153,3 +153,5 @@ Pełna lista plików, sum i źródeł: [`docs/CO-JEST-PRAWDZIWE.md`](docs/CO-JES
 Skrót: baza to naprawdę API 33; czcionka Roboto Flex, tapeta i 13 dźwięków UI
 pochodzą bajt w bajt z AOSP (GitHub API); animacja startowa jest generowana,
 a nakładki kolorów są przybliżeniem, nie kopią zasobów AOSP 17.
+
+Gotowy obraz można pobrać poza Actions z GitHub Releases; instrukcja składania i weryfikacji: [`docs/POBIERANIE-OBRAZU.md`](docs/POBIERANIE-OBRAZU.md).

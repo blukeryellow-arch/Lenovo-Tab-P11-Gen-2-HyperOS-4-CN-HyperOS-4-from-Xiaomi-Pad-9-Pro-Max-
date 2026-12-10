@@ -214,7 +214,51 @@ jobs:
           fi
 
       - name: Weryfikacja artefaktów
-        run: python -m kx verify work/out || true
+        run: python -m kx verify work/out
+
+      - name: Pakiet do pobrania poza Actions (części < 2 GB)
+        if: success()
+        run: |
+          set -euo pipefail
+          test -s work/out/system.img
+          test -s work/out/vbmeta_flags3.img
+          mkdir -p work/release
+          # GitHub Release odrzuca pojedyncze pliki większe niż 2 GB.
+          # Części po 1.8 mld bajtów zostają poniżej limitu.
+          split --bytes=1800000000 --numeric-suffixes=0 --suffix-length=2 \
+            work/out/system.img work/release/system.img.part-
+          cp work/out/vbmeta_flags3.img work/release/
+          cp work/out/SHA256SUMS.txt work/release/
+          (cd work/release && sha256sum system.img.part-* vbmeta_flags3.img > SHA256SUMS.parts.txt)
+          {
+            echo "MysticalOS AOSP 13 / API 33 + microG dla Lenovo TB350FU (Wi-Fi)."
+            echo
+            echo "Pobierz wszystkie pliki system.img.part-00, system.img.part-01, ... do jednego katalogu."
+            echo "Linux/macOS: cat system.img.part-* > system.img"
+            echo "Następnie porównaj system.img z SHA256SUMS.txt (SHA-256 obrazu pełnego)."
+            echo "SHA256SUMS.parts.txt weryfikuje pobrane części i vbmeta_flags3.img."
+            echo "Obraz nie był testowany przez flashowanie na tablecie."
+          } > work/release/README-POBIERANIE.txt
+          ls -lh work/release
+
+      - name: Publikuj obraz jako publiczny GitHub Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="tb350fu-aosp13-microg-${GITHUB_RUN_ID}"
+          gh release create "$TAG" \
+            work/release/system.img.part-* \
+            work/release/vbmeta_flags3.img \
+            work/release/SHA256SUMS.txt \
+            work/release/SHA256SUMS.parts.txt \
+            work/release/README-POBIERANIE.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "MysticalOS AOSP 13 / TB350FU — build ${GITHUB_RUN_ID}" \
+            --notes "Obraz system.img podzielony na części, by każda mieściła się w limicie rozmiaru pojedynczego pliku GitHub Release. Instrukcja składania i sumy SHA-256 są dołączone. Nie testowano flashowania na tablecie." \
+            --prerelease
 
       - name: Diagnoza (nazwa kroku = status, adnotacja = przyczyna)
         if: failure()
@@ -329,6 +373,7 @@ jobs:
           python -m kx ci-summary --work work --format md > ci-builds/LAST-BUILD.md || true
 
       - name: Artefakty (obraz)
+        if: always() && hashFiles('work/out/system.img') != ''
         uses: actions/upload-artifact@v4
         with:
           name: MysticalOS-AOSP17-microG-TB350FU
