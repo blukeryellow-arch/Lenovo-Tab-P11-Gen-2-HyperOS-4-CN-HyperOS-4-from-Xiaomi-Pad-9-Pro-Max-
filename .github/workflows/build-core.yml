@@ -75,6 +75,17 @@ jobs:
           assert d["verified"]["filesystem"] == "erofs"
           PY
 
+      - name: Platforma android-33 (android.jar dla nakładek RRO)
+        continue-on-error: true
+        run: |
+          # Bez android.jar nie da się zlinkować nakładek (kolory, promienie).
+          # Runner ma sdkmanager — dobieramy platformę, a gdy się nie uda,
+          # budowa leci dalej bez nakładek (patrz krok Budowa).
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-33" \
+            >/dev/null 2>&1 || echo "sdkmanager nie zainstalował platform-33"
+          ls "$SDK/platforms/android-33/android.jar" && echo "android.jar jest"
+
       - name: Zasoby AOSP (czcionka, tapeta, dźwięki UI) z GitHuba
         run: |
           # Prawdziwe pliki AOSP: googlefonts/roboto-flex (OFL-1.1) oraz

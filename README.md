@@ -146,3 +146,10 @@ docs/          DECYZJE.md, POBIERANIE-AOSP.md, OFICJALNE-WYMAGANIA-GSI.md,
 Nie zbudowałem tu finalnego `system.img`, bo wymaga on pobrania ~2 GB GSI z
 `dl.google.com`, a to środowisko nie ma do niego dostępu. Pipeline robi to w CI
 jedną komendą.
+
+## Co jest prawdziwe, a co przybliżone
+
+Pełna lista plików, sum i źródeł: [`docs/CO-JEST-PRAWDZIWE.md`](docs/CO-JEST-PRAWDZIWE.md).
+Skrót: baza to naprawdę API 33; czcionka Roboto Flex, tapeta i 13 dźwięków UI
+pochodzą bajt w bajt z AOSP (GitHub API); animacja startowa jest generowana,
+a nakładki kolorów są przybliżeniem, nie kopią zasobów AOSP 17.
