@@ -515,3 +515,20 @@ def test_ensure_dir_replaces_a_symlink_pointing_nowhere(tmp_path):
     link.symlink_to("/system/etc")
     made = util.ensure_dir(link / "permissions")
     assert made.is_dir() and not link.is_symlink()
+
+
+def test_no_kwargs_unknown_to_util_run(tmp_path, monkeypatch):
+    """`util.run` przyjmuje `capture`, nie `capture_output` — literówka w
+    pipeline.stage_package wywaliła całą budowę w CI, więc pilnujemy tego
+    statycznie: żadne wywołanie `util.run(` nie może użyć obcej nazwy."""
+    import inspect
+    import re as _re
+    allowed = set(inspect.signature(util.run).parameters)
+    bad = []
+    for path in Path("kx").glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        for m in _re.finditer(r"util\.run\([^)]*?(\w+)\s*=\s*", text, _re.S):
+            name = m.group(1)
+            if name not in allowed:
+                bad.append(f"{path.name}: util.run({name}=...)")
+    assert not bad, bad

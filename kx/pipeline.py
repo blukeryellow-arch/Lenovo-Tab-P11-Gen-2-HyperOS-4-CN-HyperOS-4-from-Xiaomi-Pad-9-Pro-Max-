@@ -543,18 +543,21 @@ def stage_package(plan: Plan, tree: Path, device: dict) -> dict:
                  or "erofs")
     if size % 4096:
         raise PipelineError(f"rozmiar system {size} nie jest wielokrotnością 4096")
-    if util.find_tool("mkfs.erofs") or device_fs == "erofs":
+    # Tylko gdy narzędzie NAPRAWDĘ jest: `device_fs == "erofs"` mówi, co ma
+    # tablet, a nie czym dysponuje maszyna budująca. Bez mkfs.erofs lecimy
+    # ext4 (jądro 5.10 montuje oba).
+    if util.find_tool("mkfs.erofs"):
         target = out / "system.img"
         args = ["mkfs.erofs", "-zlz4hc", "-T", "0", "--all-root",
                 "-b", "4096", str(target), str(tree)]
         try:
-            util.run(args, capture_output=True)
+            util.run(args, capture=True)
             # erofs nie zna rozmiaru partycji — dopełniamy zerami do dokładnie
             # takiego rozmiaru, jaki ma system_a (inaczej verify i fastboot
             # dostają obraz innej długości niż partycja)
             _pad_to(target, size)
             report["filesystem"] = "erofs"
-        except util.ToolError as exc:
+        except (util.ToolError, OSError) as exc:
             erofs_note = str(exc)
             util.warn(f"mkfs.erofs zawiódł, wracam do ext4: {exc}")
     if report["filesystem"] is None:

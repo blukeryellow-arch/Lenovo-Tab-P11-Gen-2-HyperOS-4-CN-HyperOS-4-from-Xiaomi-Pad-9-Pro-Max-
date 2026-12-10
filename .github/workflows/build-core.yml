@@ -47,8 +47,14 @@ jobs:
           python -m pip install --quiet pytest
           python -m kx doctor
 
-      - name: Zależności (debugfs na wypadek, gdy czytnik Pythona odmówi)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq e2fsprogs
+      - name: Zależności (e2fsprogs + erofs-utils)
+        run: |
+          # e2fsprogs: debugfs (fallback ekstrakcji) i mke2fs (składanie obrazu)
+          # erofs-utils: mkfs.erofs — tablet ma system na erofs, więc obraz
+          #             budujemy w tym samym formacie, zamiast liczyć na ext4
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq e2fsprogs erofs-utils android-sdk-build-tools 2>/dev/null \
+            || sudo apt-get install -y -qq e2fsprogs erofs-utils
 
       - name: Wersja kodu (dowód, co biegło)
         run: |
@@ -242,6 +248,14 @@ jobs:
             work/out/SHA256SUMS.json
           retention-days: 30
           compression-level: 0
+
+      - name: Artefakty (log budowy)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: work/build.log
+          if-no-files-found: warn
 
       - name: Artefakty (raporty)
         if: always()
