@@ -14,14 +14,16 @@ flash actually works, instead of silently no-op'ing:
      positionals.  This was the root cause of "No preloader given" and the
      loader being auto-detected (MTK_DA_V5.bin) instead of the user's DA.
 
-  2. DAA authentication.  This device has DAA enabled
-     (SBC/SLA/DAA enabled, mem read/write auth, cmd 0xC8 blocked).  Without
-     `--auth auth_sv5.auth` the DA never completes the xflash handshake and
-     you get:  xread error: unpack requires a buffer of 12 bytes
-               Error jumping to DA: -1
-               Failed to upload da.
-     The DA+preloader+auth should come from ONE pack for this device
-     (e.g. the "REDMI 9C" pack: DA_mt_6765_*.bin + auth_sv5.auth + preloader).
+  2. DAA / auth.  This device has DAA enabled (SBC/SLA/DAA enabled, mem
+     read/write auth, cmd 0xC8 blocked).  SOME DA loaders need
+     `--auth auth_sv5.auth` and then fail with:
+       xread error: unpack requires a buffer of 12 bytes
+       Error jumping to DA: -1
+       Failed to upload da.
+     BUT a "no-auth" DA (e.g. MTK_AllInOne_DA.bin from a community
+     "NO AUTH" pack) does NOT need --auth — it is optional. The tool detects
+     the loader name and only warns if a non-no-auth loader is used without
+     auth. The DA+preloader+auth should come from ONE pack for this device.
 
   3. log_channel patch.  Auto-patches mtkclient's
      Library/DA/xflash/xflash_lib.py setup_env() log_channel = 1 -> 0, which
@@ -186,11 +188,14 @@ def classify_error(out):
     """Return a human-readable diagnosis + fix for known failures."""
     if XREAD_ERR in out or "Failed to upload da" in out:
         return ("DA did not complete the xflash handshake (xread error).\n"
-                "  Most likely: DAA is enabled and --auth is missing/invalid.\n"
-                "  Fix: provide a valid auth_sv5.auth for MT6765 via --auth, and\n"
-                "       make sure DA+preloader+auth come from ONE Redmi 9C pack.\n"
-                "  Also confirm USB is stable (Zadig -> libusbK) and the phone is\n"
-                "  firmly in BROM.")
+                "  Causes to check, in order:\n"
+                "   1. USB/link instability -> Zadig -> libusbK, re-enter BROM.\n"
+                "   2. If your DA loader is DAA-locked (not a no-auth DA),\n"
+                "      it needs auth -> add --auth <path>\\auth_sv5.auth.\n"
+                "   3. Preloader and DA must come from the SAME pack\n"
+                "      (mixed retail/other source -> EMI mismatch).\n"
+                "  If you already use MTK_AllInOne_DA.bin (no-auth) and still\n"
+                "  fail, it is almost always USB or a preloader/DA mismatch.")
     if AUTH_REQ in out:
         return ("MTKClient reports an auth file is required (DAA enabled).\n"
                 "  Fix: pass --auth <path to auth_sv5.auth> for MT6765.")
@@ -310,14 +315,25 @@ def main():
         if path and not os.path.exists(path):
             log(f"WARNING: {name} path does not exist: {path}")
 
+    # A "no-auth" DA (e.g. MTK_AllInOne_DA.bin / *_noauth*.bin / DA_mt_*.bin
+    # from community "NO AUTH" packs) does NOT require --auth. Only DAA-locked
+    # loaders need it. Detect from the loader name so warnings are accurate.
+    loader_name = os.path.basename(args.loader).lower() if args.loader else ""
+    is_noauth_da = ("noauth" in loader_name or "allinone" in loader_name
+                    or "no_auth" in loader_name)
+
     if not args.preloader:
         log("WARNING: no --preloader given. DAA/EMI devices usually need it.")
     if not args.loader:
         log("WARNING: no --loader given. Auto-detection will pick a DA, but for")
         log("         DAA devices a matching pack DA + --auth is preferred.")
     if not args.auth:
-        log("WARNING: no --auth given. This device has DAA enabled; without")
-        log("         auth_sv5.auth the DA typically fails with 'xread error'.")
+        if is_noauth_da:
+            log(f"loader is a no-auth DA ({loader_name}) — --auth NOT required.")
+        else:
+            log("NOTE: no --auth given. This device has DAA enabled; some DA")
+            log("      loaders need auth_sv5.auth and will fail with 'xread error'.")
+            log("      If you hit that, add --auth <path>\\auth_sv5.auth.")
 
     # ---- 1. log_channel patch ----
     if not args.skip_patch:
