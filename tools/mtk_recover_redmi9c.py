@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""
+mtk_recover_redmi9c.py — guided, robust recovery/flash tool for the
+Redmi 9C (MT6765 / Helio P35/G35, hwcode 0x766) via MTKClient + BROM.
+
+This tool bakes in the hard-won fixes from the recovery session so that the
+flash actually works, instead of silently no-op'ing:
+
+  1. Argument placement.  mtk.py uses argparse with a base parser shared by
+     the main parser and subparsers.  Options placed BEFORE the subcommand
+     (e.g. `mtk.py --loader X w ...`) are silently DROPPED (the subparser
+     overwrites the namespace with defaults of None).  So --preloader,
+     --loader AND --auth are appended AFTER the subcommand and its
+     positionals.  This was the root cause of "No preloader given" and the
+     loader being auto-detected (MTK_DA_V5.bin) instead of the user's DA.
+
+  2. DAA authentication.  This device has DAA enabled
+     (SBC/SLA/DAA enabled, mem read/write auth, cmd 0xC8 blocked).  Without
+     `--auth auth_sv5.auth` the DA never completes the xflash handshake and
+     you get:  xread error: unpack requires a buffer of 12 bytes
+               Error jumping to DA: -1
+               Failed to upload da.
+     The DA+preloader+auth should come from ONE pack for this device
+     (e.g. the "REDMI 9C" pack: DA_mt_6765_*.bin + auth_sv5.auth + preloader).
+
+  3. log_channel patch.  Auto-patches mtkclient's
+     Library/DA/xflash/xflash_lib.py setup_env() log_channel = 1 -> 0, which
+     stabilises the DA handshake on MT6765 (see bkerler/mtkclient #379).
+     Idempotent: it only changes it if it is still 1.
+
+  4. USB stability.  libusb-win32 is flaky on Windows and causes the
+     intermittent "[Errno None] Other error" during enumeration.  The tool
+     checks for a visible MediaTek device and, if absent, tells you to use
+     Zadig -> libusbK (NOT WinUSB/UsbDk) and re-enter BROM.
+
+  5. Enforced flash order: vbmeta -> dtbo -> boot -> vendor -> system ->
+     odm -> product -> recovery (only those with an image present).  boot
+     + dtbo are the critical pieces that get the phone OUT of BROM.
+
+  6. Clear error detection: xread / auth / USB / EMI / DA-sync failures each
+     print the exact fix instead of a cryptic traceback.
+
+Usage examples:
+    py mtk_recover_redmi9c.py --mtk-dir "C:\\mtkclient" \
+        --preloader "C:\\mtkclient\\preloader_k65v1_64_bsp.bin" \
+        --loader   "C:\\mtkclient\\mtkclient\\Loader\\MTK_DA_V5.bin" \
+        --auth     "C:\\mtkclient\\auth_sv5.auth" \
+        --images   "C:\\redmi9c_stock"
+
+    # erase user data as well
+    py mtk_recover_redmi9c.py ... --erase-data
+
+    # dry run: print the plan, execute nothing
+    py mtk_recover_redmi9c.py ... --dry-run
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+# Partitions flashed, in the enforced order.  boot/dtbo are what pull the
+# phone out of BROM; vendor/system complete the system.  Only images that
+# actually exist in --images are flashed.
+FLASH_ORDER = ["vbmeta", "dtbo", "boot", "vendor", "system",
+               "odm", "product", "recovery"]
+
+# Markers that tell us a step actually worked vs. failed.
+DA_SYNC_OK = "Successfully received DA sync"
+XREAD_ERR = "xread error"
+AUTH_REQ = "Auth file is required"
+USB_ERR_MARKERS = ["[Errno None] Other error", "USBError",
+                   "libusb_get_device_list", "Operation not supported",
+                   "NotImplementedError"]
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def hr(title):
+    log("")
+    log("=" * 72)
+    log(title)
+    log("=" * 72)
+
+
+# --------------------------------------------------------------------------- #
+#  MTKClient discovery & patching
+# --------------------------------------------------------------------------- #
+def find_mtk_dir(explicit=None):
+    if explicit:
+        return os.path.abspath(explicit)
+    here = os.path.dirname(os.path.abspath(__file__))
+    # tools/ -> repo root, look for a bundled mtkclient, else ask
+    for cand in [here, os.path.dirname(here), os.getcwd()]:
+        if os.path.isfile(os.path.join(cand, "mtk.py")):
+            return cand
+    return None
+
+
+def auto_patch_logchannel(mtk_dir):
+    """Patch xflash_lib.py setup_env() log_channel = 1 -> 0 (idempotent).
+
+    Returns (changed: bool, msg: str).
+    """
+    rel = os.path.join("mtkclient", "Library", "DA", "xflash", "xflash_lib.py")
+    path = os.path.join(mtk_dir, rel)
+    if not os.path.isfile(path):
+        # maybe mtk.py is directly in mtk_dir (no mtkclient subfolder)
+        alt = os.path.join(mtk_dir, "Library", "DA", "xflash", "xflash_lib.py")
+        if os.path.isfile(alt):
+            path = alt
+        else:
+            return False, f"xflash_lib.py not found under {mtk_dir} (skip patch)"
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as f:
+            data = f.read()
+    except OSError as e:
+        return False, f"cannot read {path}: {e}"
+
+    if "log_channel = 1" not in data:
+        if "log_channel = 0" in data:
+            return False, "already patched (log_channel = 0)"
+        return False, "log_channel marker not found (skip patch)"
+
+    data2 = data.replace("log_channel = 1", "log_channel = 0", 1)
+    try:
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(data2)
+    except OSError as e:
+        return False, f"cannot write {path}: {e}"
+    return True, f"patched {path}: log_channel 1 -> 0"
+
+
+# --------------------------------------------------------------------------- #
+#  Command building (CRITICAL: options AFTER the subcommand)
+# --------------------------------------------------------------------------- #
+def build_cmd(mtk_dir, sub_args, preloader, loader, auth, py_exe=None):
+    """Build a full mtk.py command.
+
+    sub_args: list like ["w", "boot", "boot.img"] or ["printgpt"] or ["reset"].
+    Options --preloader/--loader/--auth are appended AFTER sub_args so
+    argparse actually keeps them (see module docstring point 1).
+    """
+    py = py_exe or (sys.executable or "py")
+    cmd = [py, os.path.join(mtk_dir, "mtk.py")] + list(sub_args)
+    if preloader and os.path.isfile(preloader):
+        cmd += ["--preloader", os.path.abspath(preloader)]
+    else:
+        log(f"  [warn] preloader not found, omitting --preloader: {preloader}")
+    if loader and os.path.isfile(loader):
+        cmd += ["--loader", os.path.abspath(loader)]
+    else:
+        log(f"  [warn] DA loader not found, omitting --loader: {loader}")
+    if auth and os.path.isfile(auth):
+        cmd += ["--auth", os.path.abspath(auth)]
+    elif auth:
+        log(f"  [warn] auth file not found, omitting --auth: {auth}")
+    return cmd
+
+
+def run_cmd(label, cmd, timeout=300):
+    """Run a command, capture output, return (rc, output)."""
+    log(f"\n>>> {label}")
+    log("$ " + " ".join(cmd))
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True,
+                              timeout=timeout)
+        out = proc.stdout or ""
+        log(out.rstrip() if out else "(no output)")
+        log(f"[{label} exit code {proc.returncode}]")
+        return proc.returncode, out
+    except subprocess.TimeoutExpired:
+        log(f"!! TIMEOUT after {timeout}s — {label} did not finish.")
+        log("   The DA/EMI handshake hung. Disconnect USB, re-enter BROM, retry.")
+        return -999, ""
+    except OSError as e:
+        log(f"!! could not run command: {e}")
+        return -1, str(e)
+
+
+def classify_error(out):
+    """Return a human-readable diagnosis + fix for known failures."""
+    if XREAD_ERR in out or "Failed to upload da" in out:
+        return ("DA did not complete the xflash handshake (xread error).\n"
+                "  Most likely: DAA is enabled and --auth is missing/invalid.\n"
+                "  Fix: provide a valid auth_sv5.auth for MT6765 via --auth, and\n"
+                "       make sure DA+preloader+auth come from ONE Redmi 9C pack.\n"
+                "  Also confirm USB is stable (Zadig -> libusbK) and the phone is\n"
+                "  firmly in BROM.")
+    if AUTH_REQ in out:
+        return ("MTKClient reports an auth file is required (DAA enabled).\n"
+                "  Fix: pass --auth <path to auth_sv5.auth> for MT6765.")
+    for m in USB_ERR_MARKERS:
+        if m in out:
+            return ("USB/libusb error — the device was not enumerated/opened.\n"
+                    "  Fix: Zadig -> Options -> List All Devices -> MediaTek BROM\n"
+                    "  (VID 0xE8D) -> Driver: libusbK -> Replace Driver. Re-enter\n"
+                    "  BROM (testpoint / vol+vol-) and retry. libusb-win32 is flaky\n"
+                    "  and causes intermittent '[Errno None] Other error'.")
+    if "Emi data NOT accepted" in out or "No preloader given" in out:
+        return ("EMI/DRAM rejection — the preloader's EMI does not match the DA.\n"
+                "  Fix: use the preloader from the SAME pack as the DA (Redmi 9C\n"
+                "  engineering/service firmware), not a mixed retail/other source.")
+    return None
+
+
+# --------------------------------------------------------------------------- #
+#  USB pre-check
+# --------------------------------------------------------------------------- #
+def check_usb(mtk_dir):
+    """Quick check whether a MediaTek BROM device is enumerable via libusb.
+
+    Returns True if found (and prints the device), False otherwise.
+    Never raises — on any error it prints guidance and returns False.
+    """
+    hr("[USB] Checking for a visible MediaTek device")
+    dll = None
+    dll_dir = os.path.join(mtk_dir, "mtkclient", "Windows")
+    if not os.path.isdir(dll_dir):
+        dll_dir = os.path.join(mtk_dir, "Windows")
+    for name in ("libusb-1.0.dll", "libusb32-1.0.dll"):
+        p = os.path.join(dll_dir, name)
+        if os.path.isfile(p):
+            dll = p
+            break
+    try:
+        import usb.core  # type: ignore
+        import usb.backend.libusb1  # type: ignore
+    except ImportError:
+        log("pyusb not importable here — run the check inside the mtkclient env.")
+        log("  (or just run mtk_usb_diag.py)")
+        return False
+
+    try:
+        if dll and os.path.isfile(dll):
+            backend = usb.backend.libusb1.get_backend(
+                find_library=lambda x: dll)
+        else:
+            backend = usb.backend.libusb1.get_backend()
+        if backend is None:
+            log("libusb backend failed to load (missing libusb-1.0.dll?).")
+            return False
+        devs = usb.core.find(find_all=True, backend=backend)
+        if devs is None:
+            log("No USB devices enumerable via libusb.")
+            return False
+        found = [d for d in devs
+                 if getattr(d, "idVendor", None) in
+                 (0x0E8D, 0x1004, 0x22d9, 0x0FCE)]
+        if not found:
+            log("NO MediaTek device found.")
+            log("  -> Phone not in BROM, bad cable/port, or driver issue.")
+            log("  -> Zadig -> List All Devices -> MediaTek BROM (0xE8D) ->")
+            log("     Driver: libusbK -> Replace Driver; then re-enter BROM.")
+            return False
+        for d in found:
+            log(f"  FOUND MediaTek device VID:{hex(d.idVendor)} "
+                f"PID:{hex(d.idProduct)}")
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"Enumeration failed: {type(e).__name__}: {e}")
+        log("  -> This is the intermittent libusb-win32 error. Use Zadig and")
+        log("     install libusbK (NOT WinUSB/UsbDk), then re-enter BROM.")
+        return False
+
+
+# --------------------------------------------------------------------------- #
+#  Main
+# --------------------------------------------------------------------------- #
+def main():
+    ap = argparse.ArgumentParser(
+        description="Guided Redmi 9C (MT6765) BROM recovery/flash via MTKClient")
+    ap.add_argument("--mtk-dir", help="Folder containing mtk.py")
+    ap.add_argument("--preloader", help="preloader_*.bin path")
+    ap.add_argument("--loader", help="DA loader .bin path (MTK_DA_V5.bin or pack DA)")
+    ap.add_argument("--auth", help="auth_sv5.auth path (REQUIRED for DAA devices)")
+    ap.add_argument("--images", help="Folder containing the image files")
+    ap.add_argument("--parts", help="Comma-separated partitions to flash "
+                                     "(default: full set in order)")
+    ap.add_argument("--erase-data", action="store_true",
+                    help="Erase userdata and cache before flashing")
+    ap.add_argument("--reset", action="store_true", default=True,
+                    help="Run 'reset' at the end (default: on)")
+    ap.add_argument("--no-reset", dest="reset", action="store_false")
+    ap.add_argument("--skip-usb-check", action="store_true")
+    ap.add_argument("--skip-patch", action="store_true")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="Print the plan and exit without executing")
+    ap.add_argument("--timeout", type=int, default=300,
+                    help="Per-command timeout seconds (default 300)")
+    args = ap.parse_args()
+
+    hr("Redmi 9C (MT6765) BROM recovery — MTKClient")
+
+    # ---- locate mtkclient ----
+    mtk_dir = find_mtk_dir(args.mtk_dir)
+    if not mtk_dir or not os.path.isfile(os.path.join(mtk_dir, "mtk.py")):
+        log("ERROR: could not find mtk.py. Pass --mtk-dir pointing to the folder")
+        log("       that contains mtk.py (the mtkclient root).")
+        return 2
+    log(f"MTKClient folder: {mtk_dir}")
+
+    # ---- validate inputs ----
+    for name, path in (("preloader", args.preloader), ("loader", args.loader),
+                       ("auth", args.auth), ("images", args.images)):
+        if path and not os.path.exists(path):
+            log(f"WARNING: {name} path does not exist: {path}")
+
+    if not args.preloader:
+        log("WARNING: no --preloader given. DAA/EMI devices usually need it.")
+    if not args.loader:
+        log("WARNING: no --loader given. Auto-detection will pick a DA, but for")
+        log("         DAA devices a matching pack DA + --auth is preferred.")
+    if not args.auth:
+        log("WARNING: no --auth given. This device has DAA enabled; without")
+        log("         auth_sv5.auth the DA typically fails with 'xread error'.")
+
+    # ---- 1. log_channel patch ----
+    if not args.skip_patch:
+        hr("[1/5] log_channel handshake patch")
+        changed, msg = auto_patch_logchannel(mtk_dir)
+        log(msg)
+        if changed and not args.dry_run:
+            log("  Patch applied. (Re-runs are idempotent.)")
+
+    # ---- 2. USB check ----
+    if not args.skip_usb_check:
+        usb_ok = check_usb(mtk_dir)
+        if not usb_ok and not args.dry_run:
+            hr("USB not ready")
+            log("Fix the USB layer FIRST (Zadig -> libusbK, re-enter BROM),")
+            log("then re-run this tool. Flashing cannot proceed without a device.")
+            return 3
+    elif args.dry_run:
+        log("[dry-run] skipping USB check")
+
+    # ---- 3. build flash plan ----
+    hr("[3/5] Flash plan")
+    if args.parts:
+        order = [p.strip() for p in args.parts.split(",") if p.strip()]
+    else:
+        order = list(FLASH_ORDER)
+
+    plan = []
+    if args.images:
+        for part in order:
+            img = os.path.join(args.images, part + ".img")
+            if os.path.isfile(img):
+                plan.append((f"WRITE {part}", ["w", part, img]))
+            elif os.path.isfile(os.path.join(args.images, part + ".bin")):
+                img2 = os.path.join(args.images, part + ".bin")
+                plan.append((f"WRITE {part}", ["w", part, img2]))
+            else:
+                log(f"  (skip {part}: no {part}.img in {args.images})")
+    else:
+        log("No --images folder given — nothing to flash.")
+        log("Provide --images with boot.img/dtbo.img/vbmeta.img/vendor.img/etc.")
+
+    if args.erase_data:
+        plan.append(("ERASE userdata", ["e", "userdata"]))
+        plan.append(("ERASE cache", ["e", "cache"]))
+    if args.reset:
+        plan.append(("RESET", ["reset"]))
+
+    if not plan:
+        log("ERROR: empty plan. Nothing to do.")
+        return 4
+
+    log("Planned steps (executed in this order):")
+    for label, _ in plan:
+        log("  - " + label)
+
+    if args.dry_run:
+        hr("[dry-run] done — no commands executed")
+        for label, sub in plan:
+            log("  would run: " + " ".join(build_cmd(
+                mtk_dir, sub, args.preloader, args.loader, args.auth)))
+        return 0
+
+    # ---- 4. DA sync test (printgpt) ----
+    hr("[4/5] DA sync test (printgpt)")
+    rc, out = run_cmd("TEST printgpt",
+                      build_cmd(mtk_dir, ["printgpt"], args.preloader,
+                                args.loader, args.auth), args.timeout)
+    if DA_SYNC_OK in out:
+        log("DA sync OK — flashing can proceed.")
+    else:
+        err = classify_error(out)
+        if err:
+            log("\n!! DA did not reach 'Successfully received DA sync'.")
+            log(err)
+            log("\nFix the issue above, then re-run this tool.")
+            return 5
+        log("!! DA sync test did not clearly succeed. Review the output above.")
+
+    # ---- 5. execute plan ----
+    hr("[5/5] Flashing")
+    for label, sub in plan:
+        rc, out = run_cmd(label,
+                          build_cmd(mtk_dir, sub, args.preloader,
+                                    args.loader, args.auth), args.timeout)
+        err = classify_error(out)
+        if err and rc != 0:
+            log("\n!! Step failed: " + label)
+            log(err)
+            log("Stopping. Fix and re-run. (Already-written partitions are fine.)")
+            return 6
+        if rc == 0:
+            log(f"OK: {label}")
+        else:
+            log(f"WARNING: {label} returned non-zero ({rc}). Continuing, but")
+            log("         check the output above.")
+
+    hr("DONE")
+    if args.reset:
+        log("Flashing finished. The phone is still in BROM after 'reset'.")
+        log("NOW: disconnect USB, power off the phone (hold power 10-15s),")
+        log("wait 5s, then power it on. First boot can take 30-60s.")
+    else:
+        log("Flashing finished (no reset issued). Power-cycle the phone.")
+    log("If it still enters BROM, the boot chain (boot/dtbo/vbmeta) did not")
+    log("take — re-run with a complete, consistent image set from ONE ROM.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)
