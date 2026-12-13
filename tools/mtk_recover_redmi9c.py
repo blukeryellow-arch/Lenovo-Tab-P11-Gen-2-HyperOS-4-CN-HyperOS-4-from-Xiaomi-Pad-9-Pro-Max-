@@ -327,18 +327,20 @@ def run_cmd(label, cmd, timeout=300):
 def classify_error(out):
     """Return a human-readable diagnosis + fix for known failures."""
     if looks_like_connection_failure(out):
-        return ("mtkclient did not establish a DA session (it printed the\n"
-                "  'fuse library not installed' / 'Please disconnect, start\n"
-                "  mtkclient and reconnect' banner). The operation did NOT run,\n"
-                "  even though the exit code was 0.\n"
+        return ("mtkclient did not establish a DA session. It printed the\n"
+                "  'fuse library not installed' (a harmless FUSE warning) and\n"
+                "  'Please disconnect, start mtkclient and reconnect' banner.\n"
+                "  The operation did NOT run, even though exit code was 0.\n"
+                "  This is a TIMING issue: mtkclient missed the ~0.3 s BROM\n"
+                "  handshake window because the phone was ALREADY plugged in\n"
+                "  when mtkclient started.\n"
                 "  Fix:\n"
-                "   1. Disconnect the USB cable.\n"
-                "   2. Re-enter BROM (vol+/vol- held, plug USB, release on\n"
-                "      detection) so the device is freshly enumerated.\n"
-                "   3. Confirm --loader points at a valid DA (auto-found here: a\n"
-                "      real DA loader, not a preloader).\n"
-                "   4. Re-run. If it persists, try a different USB port/cable and\n"
-                "      re-install the Zadig libusbK driver.")
+                "   1. RUN mtkclient (this tool) FIRST — do not plug first.\n"
+                "   2. Plug the USB / re-enter BROM (vol+/vol- held, plug USB,\n"
+                "      release on detection) DURING the DA sync step so mtkclient\n"
+                "      observes the enumeration.\n"
+                "   3. Retry. The tool auto-retries 3x with a replug prompt.\n"
+                "  The libusb driver (libusbK or libusb-win32) is NOT the cause")
     if XREAD_ERR in out or "Failed to upload da" in out:
         return ("DA did not complete the xflash handshake (xread error).\n"
                 "  Causes to check, in order:\n"
@@ -511,14 +513,18 @@ def main():
         if changed and not args.dry_run:
             log("  Patch applied. (Re-runs are idempotent.)")
 
-    # ---- 2. USB check ----
+    # ---- 2. USB check (informational — does NOT hard-block) ----
+    # mtkclient itself waits for the device and catches the enumeration
+    # window, so a missing device here is fine: the user plugs the USB during
+    # the DA sync step below. We only WARN, never abort on a missing device.
     if not args.skip_usb_check:
         usb_ok = check_usb(mtk_dir)
         if not usb_ok and not args.dry_run:
-            hr("USB not ready")
-            log("Fix the USB layer FIRST (Zadig -> libusbK, re-enter BROM),")
-            log("then re-run this tool. Flashing cannot proceed without a device.")
-            return 3
+            log("")
+            log("No device visible at check time — that's OK. Plug the USB /")
+            log("re-enter BROM during the DA sync step below so mtkclient catches")
+            log("the enumeration. (Zadig -> libusbK or libusb-win32 both work;")
+            log("the failure below is timing, not the driver.)")
     elif args.dry_run:
         log("[dry-run] skipping USB check")
 
@@ -567,25 +573,53 @@ def main():
 
     # ---- 4. DA sync test (printgpt) ----
     hr("[4/5] DA sync test (printgpt)")
-    rc, out = run_cmd("TEST printgpt",
-                      build_cmd(mtk_dir, ["printgpt"], args.preloader,
-                                args.loader, args.auth), args.timeout)
-    if DA_SYNC_OK in out:
-        log("DA sync OK — flashing can proceed.")
-    elif looks_like_connection_failure(out):
-        log("\n!! DA session was NOT established (exit 0 but no real work).")
-        err = classify_error(out)
-        log(err)
-        log("\nFix the above, then re-run. Flashing cannot proceed without a DA session.")
-        return 5
-    else:
+    log("IMPORTANT: mtkclient must observe the device's BROM enumeration to")
+    log("catch a ~0.3 s handshake window. If the phone is ALREADY plugged in")
+    log("when mtkclient starts, it prints 'Please disconnect, start mtkclient")
+    log("and reconnect' and the session never establishes.")
+    log("")
+    log("If the device is NOT plugged in yet, plug it NOW (hold vol+/vol-,")
+    log("insert USB, release on detection) so mtkclient catches it.")
+    log("If it IS plugged in, unplug and replug it while this step runs.")
+    log("")
+
+    sync_ok = False
+    for attempt in range(1, 4):
+        rc, out = run_cmd(f"TEST printgpt (attempt {attempt})",
+                          build_cmd(mtk_dir, ["printgpt"], args.preloader,
+                                    args.loader, args.auth), args.timeout)
+        if DA_SYNC_OK in out:
+            log("DA sync OK — flashing can proceed.")
+            sync_ok = True
+            break
+        if looks_like_connection_failure(out):
+            log("\n!! DA session NOT established (the 'Please disconnect' banner).")
+            log("   This is a TIMING issue, not a driver fault: mtkclient missed")
+            log("   the BROM handshake window because the phone was already attached.")
+            log("")
+            if attempt < 3:
+                try:
+                    input(">>> Unplug the USB, re-enter BROM (vol+/vol-), plug it")
+                    input(">>> back in NOW, then press Enter to retry... ")
+                except EOFError:
+                    log("   (non-interactive run — replug the USB and re-run.)")
+            else:
+                log("   Retries exhausted.")
+        else:
+            err = classify_error(out)
+            if err:
+                log("\n!! DA did not reach 'Successfully received DA sync'.")
+                log(err)
+                log("\nFix the issue above, then re-run this tool.")
+                return 5
+            log("!! DA sync test did not clearly succeed. Review the output above.")
+    if not sync_ok:
         err = classify_error(out)
         if err:
-            log("\n!! DA did not reach 'Successfully received DA sync'.")
-            log(err)
-            log("\nFix the issue above, then re-run this tool.")
-            return 5
-        log("!! DA sync test did not clearly succeed. Review the output above.")
+            log("\n" + err)
+        log("\nFlashing cannot proceed without a DA session. Re-run and plug the")
+        log("USB DURING the DA sync step (see the timing note above).")
+        return 5
 
     # ---- 5. execute plan ----
     hr("[5/5] Flashing")
