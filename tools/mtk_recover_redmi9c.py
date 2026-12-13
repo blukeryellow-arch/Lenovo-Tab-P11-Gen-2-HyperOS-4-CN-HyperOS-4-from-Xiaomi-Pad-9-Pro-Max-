@@ -331,15 +331,17 @@ def classify_error(out):
                 "  'fuse library not installed' (a harmless FUSE warning) and\n"
                 "  'Please disconnect, start mtkclient and reconnect' banner.\n"
                 "  The operation did NOT run, even though exit code was 0.\n"
-                "  This is a TIMING issue: mtkclient missed the ~0.3 s BROM\n"
-                "  handshake window because the phone was ALREADY plugged in\n"
-                "  when mtkclient started.\n"
+                "  Root cause (v2.1.4.1): when the device is ALREADY plugged in\n"
+                "  when mtkclient starts, cdc.connect() returns True, so\n"
+                "  preloader.init() (the BROM handshake) is SKIPPED and\n"
+                "  target_config stays None.\n"
                 "  Fix:\n"
-                "   1. RUN mtkclient (this tool) FIRST — do not plug first.\n"
-                "   2. Plug the USB / re-enter BROM (vol+/vol- held, plug USB,\n"
-                "      release on detection) DURING the DA sync step so mtkclient\n"
-                "      observes the enumeration.\n"
-                "   3. Retry. The tool auto-retries 3x with a replug prompt.\n"
+                "   1. UNPLUG the device before starting mtkclient.\n"
+                "   2. Start mtkclient (this tool). cdc.connect() returns False\n"
+                "      and preloader.init() enters its wait loop.\n"
+                "   3. PLUG the USB / re-enter BROM (vol+/vol- held, insert USB,\n"
+                "      release on detection) DURING the DA sync step, while\n"
+                "      mtkclient waits. It will catch the handshake.\n"
                 "  The libusb driver (libusbK or libusb-win32) is NOT the cause")
     if XREAD_ERR in out or "Failed to upload da" in out:
         return ("DA did not complete the xflash handshake (xread error).\n"
@@ -573,42 +575,50 @@ def main():
 
     # ---- 4. DA sync test (printgpt) ----
     hr("[4/5] DA sync test (printgpt)")
-    log("IMPORTANT: mtkclient must observe the device's BROM enumeration to")
-    log("catch a ~0.3 s handshake window. If the phone is ALREADY plugged in")
-    log("when mtkclient starts, it prints 'Please disconnect, start mtkclient")
-    log("and reconnect' and the session never establishes.")
+    log("HOW mtkclient connects (v2.1.4.1):")
+    log("  - cdc.connect() enumerates the device. If the device is ALREADY")
+    log("    plugged when mtkclient starts, it returns True and preloader.init()")
+    log("    (the BROM handshake) is SKIPPED -> 'Please disconnect'.")
+    log("  - So the device MUST be UNPLUGGED when mtkclient starts, so cdc.connect()")
+    log("    returns False and preloader.init() enters its wait loop. You then")
+    log("    PLUG the USB during that wait loop and mtkclient catches the handshake.")
     log("")
-    log("If the device is NOT plugged in yet, plug it NOW (hold vol+/vol-,")
-    log("insert USB, release on detection) so mtkclient catches it.")
-    log("If it IS plugged in, unplug and replug it while this step runs.")
+    log("ACTION: make sure the phone is UNPLUGGED now. mtkclient will wait for it.")
+    log("Then PLUG the USB (hold vol+/vol-, insert, release on detection) while")
+    log("this step runs. It can wait several minutes — plug in calmly.")
     log("")
 
     sync_ok = False
+    out = ""
     for attempt in range(1, 4):
+        # Run mtkclient with the device UNPLUGGED so cdc.connect() returns
+        # False and preloader.init() waits for the enumeration. The user plugs
+        # during this call. Do NOT plug before pressing Enter / before the call.
         rc, out = run_cmd(f"TEST printgpt (attempt {attempt})",
                           build_cmd(mtk_dir, ["printgpt"], args.preloader,
                                     args.loader, args.auth), args.timeout)
-        if DA_SYNC_OK in out:
+        if DA_SYNC_OK in out or "Device detected" in out or "Handshake successful" in out:
             log("DA sync OK — flashing can proceed.")
             sync_ok = True
             break
         if looks_like_connection_failure(out):
-            log("\n!! DA session NOT established (the 'Please disconnect' banner).")
-            log("   This is a TIMING issue, not a driver fault: mtkclient missed")
-            log("   the BROM handshake window because the phone was already attached.")
+            log("\n!! DA session NOT established. The device was likely plugged in")
+            log("   when mtkclient started (cdc.connect() returned True, handshake")
+            log("   skipped), or the plug did not land inside the wait loop.")
             log("")
             if attempt < 3:
                 try:
-                    input(">>> Unplug the USB, re-enter BROM (vol+/vol-), plug it")
-                    input(">>> back in NOW, then press Enter to retry... ")
+                    input(">>> UNPLUG the device. Press Enter to start mtkclient")
+                    input(">>> (it will WAIT). Then PLUG the USB during the wait... ")
                 except EOFError:
-                    log("   (non-interactive run — replug the USB and re-run.)")
+                    log("   (non-interactive run — keep the device unplugged, run")
+                    log("    the tool, and plug the USB during the DA sync step.)")
             else:
                 log("   Retries exhausted.")
         else:
             err = classify_error(out)
             if err:
-                log("\n!! DA did not reach 'Successfully received DA sync'.")
+                log("\n!! DA did not reach a successful sync.")
                 log(err)
                 log("\nFix the issue above, then re-run this tool.")
                 return 5
@@ -617,8 +627,9 @@ def main():
         err = classify_error(out)
         if err:
             log("\n" + err)
-        log("\nFlashing cannot proceed without a DA session. Re-run and plug the")
-        log("USB DURING the DA sync step (see the timing note above).")
+        log("\nFlashing cannot proceed without a DA session. The key: keep the")
+        log("device UNPLUGGED when mtkclient starts, and plug it DURING the DA")
+        log("sync step while mtkclient is waiting for the handshake.")
         return 5
 
     # ---- 5. execute plan ----
