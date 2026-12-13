@@ -75,6 +75,15 @@ AUTH_REQ = "Auth file is required"
 USB_ERR_MARKERS = ["[Errno None] Other error", "USBError",
                    "libusb_get_device_list", "Operation not supported",
                    "NotImplementedError"]
+# mtkclient prints these when it could NOT establish a DA session
+# (even though the exit code may be 0). They mean the operation did not run.
+CONN_ERR_MARKERS = ["fuse library not installed",
+                    "Please disconnect, start mtkclient and reconnect",
+                    "DaHandler - Please disconnect"]
+
+
+def looks_like_connection_failure(out):
+    return any(m in out for m in CONN_ERR_MARKERS)
 
 
 def log(msg):
@@ -100,6 +109,137 @@ def find_mtk_dir(explicit=None):
         if os.path.isfile(os.path.join(cand, "mtk.py")):
             return cand
     return None
+
+
+# --------------------------------------------------------------------------- #
+#  Auto-discovery: so the user does not have to type every path.
+#  Looks in mtk_dir (and a few subfolders) for known filenames.
+# --------------------------------------------------------------------------- #
+def _walk_bin_files(root, depth=3):
+    """Yield (abspath, size) for *.bin files within `depth` levels of root."""
+    root = os.path.abspath(root)
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel = os.path.relpath(dirpath, root)
+        depth_levels = 0 if rel == "." else rel.count(os.sep) + 1
+        if depth_levels >= depth:
+            dirnames[:] = []
+            continue
+        for fn in filenames:
+            if fn.lower().endswith((".bin", ".auth")):
+                full = os.path.join(dirpath, fn)
+                try:
+                    out.append((full, os.path.getsize(full)))
+                except OSError:
+                    pass
+    return out
+
+
+def find_preloader(mtk_dir):
+    """Find a preloader .bin. Returns (path, msg) or (None, reason).
+
+    Prefers the largest plausible file (a real MT6765 preloader is ~240 KB).
+    Warns about undersized/duplicate candidates so a bad preloader is not
+    silently used.
+    """
+    cands = [p for p, s in _walk_bin_files(mtk_dir)
+             if os.path.basename(p).lower().startswith("preloader")]
+    if not cands:
+        return None, "no preloader_*.bin found under the mtkclient folder"
+    # dedupe by basename (same file copied into subfolders)
+    by_name = {}
+    for p in cands:
+        by_name.setdefault(os.path.basename(p), []).append(p)
+    valid = []
+    tiny = []
+    for name, paths in by_name.items():
+        # pick the largest copy of each name
+        best = max(paths, key=lambda x: _safe_size(x))
+        sz = _safe_size(best)
+        if sz < 100 * 1024:   # real preloader is ~240 KB; tiny = corrupt/wrong
+            tiny.append((best, sz))
+        else:
+            valid.append((best, sz))
+    if tiny:
+        log("  [note] found undersized preloader(s) (likely wrong/corrupt),")
+        log("         ignoring them:")
+        for p, sz in tiny:
+            log(f"         - {os.path.basename(p)} ({sz} B)")
+    if not valid:
+        return None, ("only undersized preloader(s) found — a real MT6765 "
+                      "preloader is ~240 KB. Provide --preloader explicitly.")
+    # if several valid, pick the largest and warn about the rest
+    valid.sort(key=lambda x: x[1], reverse=True)
+    chosen = valid[0][0]
+    if len(valid) > 1:
+        log("  [note] multiple valid preloaders found; using the largest:")
+        log(f"         {os.path.basename(chosen)}")
+        for p, sz in valid[1:]:
+            log(f"         (other: {os.path.basename(p)} {sz} B)")
+    return chosen, f"auto-found preloader: {chosen}"
+
+
+def find_loader(mtk_dir):
+    """Find a DA loader .bin. Returns (path, msg) or (None, reason)."""
+    cands = [p for p, s in _walk_bin_files(mtk_dir)
+             if os.path.basename(p).lower().endswith(".bin")]
+    if not cands:
+        return None, "no loader .bin found under the mtkclient folder"
+    by_name = {os.path.basename(p): p for p in cands}
+    # priority: AllInOne / noauth / DA_mt_6765 family first
+    def rank(name):
+        n = name.lower()
+        for key, w in (("mtk_allinone_da", 0), ("noauth", 1), ("da_mt_", 2),
+                       ("mtk_da", 3), ("da_", 4)):
+            if key in n:
+                return w
+        return 5
+    ranked = sorted(by_name.keys(), key=rank)
+    if rank(ranked[0]) == 5:
+        # nothing obviously a DA loader
+        return None, ("found .bin files but none looks like a DA loader "
+                      "(MTK_AllInOne_DA.bin / DA_mt_*.bin). "
+                      "Provide --loader explicitly.")
+    chosen = by_name[ranked[0]]
+    return chosen, f"auto-found DA loader: {chosen}"
+
+
+def find_auth(mtk_dir):
+    """Find an auth file. Returns (path, msg) or (None, reason)."""
+    cands = [p for p, s in _walk_bin_files(mtk_dir)
+             if p.lower().endswith(".auth")]
+    if not cands:
+        return None, "no *.auth file found (only needed for DAA-locked DA)"
+    by_name = {os.path.basename(p): p for p in cands}
+    for prefer in ("auth_sv5.auth", "auth_sv2.auth", "auth.auth"):
+        if prefer in by_name:
+            return by_name[prefer], f"auto-found auth: {by_name[prefer]}"
+    p = sorted(by_name.values())[0]
+    return p, f"auto-found auth: {p}"
+
+
+def find_images(mtk_dir, cwd):
+    """Find a folder containing ROM .img files. Returns (path, msg) or (None, msg)."""
+    roots = []
+    for d in [cwd, mtk_dir, os.path.join(mtk_dir, "rom"),
+              os.path.join(mtk_dir, "images"), os.path.join(mtk_dir, "stock"),
+              os.path.join(mtk_dir, "firmware")]:
+        if d and os.path.isdir(d) and d not in roots:
+            roots.append(d)
+    for d in roots:
+        imgs = [f for f in os.listdir(d) if f.lower().endswith(".img")]
+        if imgs:
+            return d, f"auto-found images folder: {d} ({len(imgs)} .img)"
+    return None, ("no folder with .img files found. Put boot.img/dtbo.img/"
+                  "vbmeta.img/... in a folder and pass --images, or add it "
+                  "into the mtkclient folder.")
+
+
+def _safe_size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
 
 
 def auto_patch_logchannel(mtk_dir):
@@ -186,6 +326,19 @@ def run_cmd(label, cmd, timeout=300):
 
 def classify_error(out):
     """Return a human-readable diagnosis + fix for known failures."""
+    if looks_like_connection_failure(out):
+        return ("mtkclient did not establish a DA session (it printed the\n"
+                "  'fuse library not installed' / 'Please disconnect, start\n"
+                "  mtkclient and reconnect' banner). The operation did NOT run,\n"
+                "  even though the exit code was 0.\n"
+                "  Fix:\n"
+                "   1. Disconnect the USB cable.\n"
+                "   2. Re-enter BROM (vol+/vol- held, plug USB, release on\n"
+                "      detection) so the device is freshly enumerated.\n"
+                "   3. Confirm --loader points at a valid DA (auto-found here: a\n"
+                "      real DA loader, not a preloader).\n"
+                "   4. Re-run. If it persists, try a different USB port/cable and\n"
+                "      re-install the Zadig libusbK driver.")
     if XREAD_ERR in out or "Failed to upload da" in out:
         return ("DA did not complete the xflash handshake (xread error).\n"
                 "  Causes to check, in order:\n"
@@ -309,6 +462,22 @@ def main():
         return 2
     log(f"MTKClient folder: {mtk_dir}")
 
+    # ---- auto-discover files if not given explicitly ----
+    if not args.preloader or not args.loader or not args.auth or not args.images:
+        hr("[auto] Looking for files in the mtkclient folder")
+    if not args.preloader:
+        args.preloader, msg = find_preloader(mtk_dir)
+        log(msg if args.preloader else "WARNING: " + msg)
+    if not args.loader:
+        args.loader, msg = find_loader(mtk_dir)
+        log(msg if args.loader else "WARNING: " + msg)
+    if not args.auth:
+        args.auth, msg = find_auth(mtk_dir)
+        log(msg if args.auth else "  (no auth found — ok if DA is no-auth)")
+    if not args.images:
+        args.images, msg = find_images(mtk_dir, os.getcwd())
+        log(msg if args.images else "WARNING: " + msg)
+
     # ---- validate inputs ----
     for name, path in (("preloader", args.preloader), ("loader", args.loader),
                        ("auth", args.auth), ("images", args.images)):
@@ -323,17 +492,16 @@ def main():
                     or "no_auth" in loader_name)
 
     if not args.preloader:
-        log("WARNING: no --preloader given. DAA/EMI devices usually need it.")
+        log("WARNING: no --preloader found. DAA/EMI devices usually need it.")
     if not args.loader:
-        log("WARNING: no --loader given. Auto-detection will pick a DA, but for")
-        log("         DAA devices a matching pack DA + --auth is preferred.")
+        log("WARNING: no --loader found. Auto-detection will pick a DA, but a")
+        log("         matching pack DA is preferred.")
     if not args.auth:
         if is_noauth_da:
             log(f"loader is a no-auth DA ({loader_name}) — --auth NOT required.")
         else:
-            log("NOTE: no --auth given. This device has DAA enabled; some DA")
-            log("      loaders need auth_sv5.auth and will fail with 'xread error'.")
-            log("      If you hit that, add --auth <path>\\auth_sv5.auth.")
+            log("NOTE: no --auth found. Some DA loaders need auth_sv5.auth")
+            log("      and will fail with 'xread error'. Add it only if needed.")
 
     # ---- 1. log_channel patch ----
     if not args.skip_patch:
@@ -404,6 +572,12 @@ def main():
                                 args.loader, args.auth), args.timeout)
     if DA_SYNC_OK in out:
         log("DA sync OK — flashing can proceed.")
+    elif looks_like_connection_failure(out):
+        log("\n!! DA session was NOT established (exit 0 but no real work).")
+        err = classify_error(out)
+        log(err)
+        log("\nFix the above, then re-run. Flashing cannot proceed without a DA session.")
+        return 5
     else:
         err = classify_error(out)
         if err:
@@ -420,12 +594,14 @@ def main():
                           build_cmd(mtk_dir, sub, args.preloader,
                                     args.loader, args.auth), args.timeout)
         err = classify_error(out)
-        if err and rc != 0:
+        # Connection failure counts as failure even with exit code 0.
+        conn_fail = looks_like_connection_failure(out)
+        if err and (rc != 0 or conn_fail):
             log("\n!! Step failed: " + label)
             log(err)
             log("Stopping. Fix and re-run. (Already-written partitions are fine.)")
             return 6
-        if rc == 0:
+        if rc == 0 and not conn_fail:
             log(f"OK: {label}")
         else:
             log(f"WARNING: {label} returned non-zero ({rc}). Continuing, but")
